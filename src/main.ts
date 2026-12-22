@@ -1,5 +1,5 @@
 import './style.css'
-import { checkFunction, compute as computeLines, format, formatDate, FUNCTION_NAMES, isReserved, normalize, today, withTax, type Num, type Result, type Row } from './engine'
+import { asFraction, checkFunction, compute as computeLines, format, formatDate, formatTime, FUNCTION_NAMES, inHours, isReserved, normalize, today, withTax, type Num, type Result, type Row } from './engine'
 import * as ed from './edit'
 import { helpFor } from './help'
 import { icon } from './icons'
@@ -31,14 +31,16 @@ let result: Result
 let mode: 'keys' | 'abc' | 'hidden' = 'keys'
 const compute = (n: Pick<Note, 'text' | 'excluded'>) => computeLines(n.text.split('\n'), new Set(n.excluded), store.extensions.constants, store.settings.angle, store.extensions.functions)
 
-/** A line's result as shown: a number, a date or a number of days */
+/** A line's result as shown: a number, a date, a time or a number of days */
 const showValue = (r: Row, f = store.settings) => {
+  if (r.value && r.kind === 'time') return formatTime(r.value)
   if (!r.value || r.kind === 'date') return r.value ? formatDate(r.value) : ''
   const n = format(r.value, f), days = r.value.abs().toNumber(), last = days % 100
   return r.kind !== 'days' ? n : `${n} ${t(days === 1 ? 'day' : last >= 3 && last <= 10 ? 'days' : last > 10 ? 'days11' : 'days100')}`
 }
+const showTotalOf = (r: Result, group = store.settings.group) => r.time ? formatTime(r.total) : format(r.total, { ...store.settings, group })
 /** A line's result for copying: no thousands separators, no unit */
-const copyValue = (r: Row) => r.kind === 'date' ? formatDate(r.value!) : format(r.value!, { ...store.settings, group: false })
+const copyValue = (r: Row) => r.kind === 'date' ? formatDate(r.value!) : r.kind === 'time' ? formatTime(r.value!) : format(r.value!, { ...store.settings, group: false })
 
 // ---------- layout ----------
 const app = document.getElementById('app')!
@@ -247,7 +249,7 @@ function render() {
   document.documentElement.style.setProperty('--num', Math.max(36, 16 + digits * 13) + 'px')
   title.replaceChildren(h('bdi', {}, titleOf(note)))
   title.setAttribute('aria-label', `${t('rename')}: ${titleOf(note)}`)
-  const total = format(result.total, store.settings)
+  const total = showTotalOf(result)
   totalEl.replaceChildren(h('small', {}, t('total')), h('b', { style: fitText(total, bar.clientWidth - 180, parseFloat(getComputedStyle(totalEl).fontSize)) }, total))
   track()
 }
@@ -309,17 +311,18 @@ function showResult(i: number) {
   const r = result.rows[i], ref = '$' + (i + 1)
   if (r.error) { toast(t(`e_${r.error}`)); return }
   if (!r.value) return
-  const shown = showValue(r), full = r.value.toString()
+  const shown = showValue(r), full = r.value.toString(), fraction = asFraction(r.value)
   const d = dialog([
     head(t('result', i + 1)),
     h('div', { class: 'big' }, shown),
     ...(r.read ? [h('p', {}, t('understood') + ' ', h('bdi', { dir: 'ltr' }, ordered(r.read)))] : []),
     ...(!r.kind && full !== shown.replace(/,/g, '') ? [h('p', {}, t('exact') + ': ', h('bdi', { dir: 'ltr' }, full))] : []),
+    ...(r.kind === 'time' ? [setLine('inHours', format(inHours(r.value), store.settings))] : r.kind ? [] : fraction ? [setLine('fraction', fraction)] : []),
     ...(r.kind ? [] : taxLines(r.value)),
     h('div', { class: 'btns' },
       btn(t('copy'), () => { d.close(); copy(copyValue(r)) }, 'main'),
       btn(t('insertRef', ref), () => { d.close(); apply(ed.insert(state(), ref)); ta.focus() }),
-      !r.subtotal && !r.intermediate && !r.kind && btn(t(r.excluded ? 'include' : 'exclude'), () => { d.close(); toggle(i) })),
+      !r.subtotal && !r.intermediate && (!r.kind || r.kind === 'time') && btn(t(r.excluded ? 'include' : 'exclude'), () => { d.close(); toggle(i) })),
   ])
 }
 function toggle(i: number) {
@@ -330,9 +333,9 @@ function toggle(i: number) {
 function showTotal() {
   const avg = result.count ? result.total.div(result.count) : result.total
   const d = dialog([
-    head(t('total')), h('div', { class: 'big' }, format(result.total, store.settings)),
-    setLine('average', format(avg, store.settings)), setLine('count', String(result.count)), ...taxLines(result.total),
-    h('div', { class: 'btns' }, btn(t('copy'), () => { d.close(); copy(format(result.total, { ...store.settings, group: false })) }, 'main'), btn(t('shareNote'), () => { d.close(); openShare(note) })),
+    head(t('total')), h('div', { class: 'big' }, showTotalOf(result)),
+    setLine('average', result.time ? formatTime(avg) : format(avg, store.settings)), setLine('count', String(result.count)), ...(result.time ? [setLine('inHours', format(inHours(result.total), store.settings))] : taxLines(result.total)),
+    h('div', { class: 'btns' }, btn(t('copy'), () => { d.close(); copy(showTotalOf(result, false)) }, 'main'), btn(t('shareNote'), () => { d.close(); openShare(note) })),
   ])
 }
 
@@ -505,7 +508,7 @@ function editTemplate(x: Template | null, after: () => void, from?: Note) {
 
 // ---------- share and print ----------
 /** Has a result that the total leaves out. Without a mark the reader's own sum wouldn't match the total. */
-const leftOut = (r: Row) => !!r.value && !r.kind && !r.subtotal && (r.excluded || r.intermediate)
+const leftOut = (r: Row) => !!r.value && (!r.kind || r.kind === 'time') && !r.subtotal && (r.excluded || r.intermediate)
 const trimmed = (n: Note) => n.text.trimEnd().split('\n')
 
 /** The note with its results, for a message. */
@@ -513,7 +516,7 @@ function asText(n: Note) {
   const r = compute(n), lines = trimmed(n)
   return [...(n.name ? [n.name, ''] : []),
     ...lines.map((l, i) => ed.stripMarks(l).trimEnd() + (r.rows[i].value ? ' = ' + showValue(r.rows[i]) + (leftOut(r.rows[i]) ? ' *' : '') : '')),
-    '', `${t('total')}: ${format(r.total, store.settings)}`, ...(r.rows.some(leftOut) ? ['* ' + t('leftOut')] : [])].join('\n')
+    '', `${t('total')}: ${showTotalOf(r)}`, ...(r.rows.some(leftOut) ? ['* ' + t('leftOut')] : [])].join('\n')
 }
 function openShare(n: Note) {
   const text = asText(n)
@@ -535,7 +538,7 @@ function printNote(n: Note) {
     h('table', { dir: 'ltr' }, h('tbody', {}, ...trimmed(n).map((l, i) => {
       const x = r.rows[i]
       return h('tr', { class: x.subtotal ? 'sub' : x.skipped ? 'skip' : '' }, h('td', {}, String(i + 1)), h('td', {}, l), h('td', { dir: 'auto' }, x.error ? '؟' : showValue(x) + (leftOut(x) ? ' *' : '')))
-    }), h('tr', { class: 'sum' }, h('td'), h('td', {}, t('total')), h('td', {}, format(r.total, store.settings))))),
+    }), h('tr', { class: 'sum' }, h('td'), h('td', {}, t('total')), h('td', {}, showTotalOf(r))))),
     r.rows.some(leftOut) ? h('p', {}, '* ' + t('leftOut')) : null)
   document.querySelector('#print')?.remove()
   document.body.append(sheet)
@@ -786,12 +789,18 @@ function askValue(heading: string, kind: 'one' | 'many' | 'line' | 'number', don
     e.preventDefault()
   })
 }
-const MANY = /^(sum|avg|min|max|round|rup|rdown|rhup|ceil|floor|nPr|nCr)$/
-function callFunction(name: string, params = MANY.test(name) ? ['x', 'y'] : ['x'], about = helpFor(name, store.settings.lang)) {
+const MANY = /^(sum|avg|min|max|round|rup|rdown|rhup|ceil|floor|nPr|nCr|gcd|lcm|median|stdev|stdevp|var)$/
+const inputsOf = (name: string): string[] => {
+  const named: Record<string, TKey[]> = { loan: ['pAmount', 'pRate', 'pMonths'], compound: ['pAmount', 'pRate', 'pYears'] }
+  return named[name]?.map(k => t(k)) ?? (name === 'root' ? ['x', 'n'] : MANY.test(name) ? ['x', 'y'] : ['x'])
+}
+/** These take a condition or a time, which the number pad can't write. */
+const TYPED = ['if', 'hours', 'time']
+function callFunction(name: string, params = inputsOf(name), about = helpFor(name, store.settings.lang)) {
   const inline = () => apply(name === '√' ? ed.insert(state(), '√') : ed.call(state(), name))
   const s = state()
   // With a selection, or right before a value, the value is already there
-  if (!store.settings.popup || s.start !== s.end || /^[\p{L}\p{N}.$(√]/u.test(s.text.slice(s.end))) { inline(); return }
+  if (!store.settings.popup || TYPED.includes(name) || s.start !== s.end || /^[\p{L}\p{N}.$(√]/u.test(s.text.slice(s.end))) { inline(); return }
   askValue(name === '√' ? '√' : ordered(signature({ name, params })), params.length > 1 ? 'many' : 'one',
     v => apply(ed.insert(state(), name !== '√' ? `${name}(${v})` : /^(\$?\d+|[\d.]+|π)$/.test(v) ? '√' + v : `√(${v})`)), inline, about)
 }
@@ -951,7 +960,7 @@ const unitFrom: Partial<Record<Group, string>> = {}
 /** Starts from the result of the current line; tapping a row puts that value in the note. */
 const GROUP_ICON: Record<Group, string> = { length: 'ruler', area: 'area', volume: 'cube', weight: 'weight', temperature: 'thermo', time: 'clock', speed: 'gauge', fuel: 'fuel', pressure: 'press', energy: 'bolt' }
 function unitsPage() {
-  const row = result?.rows[currentLine()], here = row?.kind === 'date' ? null : row?.value
+  const row = result?.rows[currentLine()], here = row?.kind === 'date' || row?.kind === 'time' ? null : row?.value
   let v = here ? format(here, { decimals: 10, rounding: 'half', fixed: false, group: false }) : '1'
   // Our own number pad: the phone's keyboard would cover this page
   const input = h('button', { id: 'u-value', dir: 'ltr', 'aria-label': t('value'), onclick: () => askValue(unit.value, 'number', x => { v = x; fill() }) })

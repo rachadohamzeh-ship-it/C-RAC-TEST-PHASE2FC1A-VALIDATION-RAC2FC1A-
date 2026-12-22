@@ -1,6 +1,6 @@
 // Calculation engine: turns the lines of a note into results. No DOM access.
 import Decimal from 'decimal.js'
-import { CENTS, DURING, EVERY, FRACTIONS, NUMBERS, OF, ON, OPERATORS, PAIRS, PER, PERCENT, PERIODS, plain, SCALES, SHORT_SCALES, SHY, SPAN, TODAY, UNITS, type Unit } from './words'
+import { CENTS, CLOCK, CLOCK_PAIRS, CLOCK_SHORT, DURING, EVERY, FRACTIONS, HALF_DAY, NUMBERS, OF, ON, OPERATORS, PAIRS, PER, PERCENT, PERIODS, plain, SCALES, SHORT_SCALES, SHY, SPAN, TILL, TODAY, UNITS, type Unit } from './words'
 
 const D = Decimal.clone({ precision: 34, maxE: 5000, minE: -5000 })
 export type Num = Decimal
@@ -13,8 +13,8 @@ export type SpanKind = 'num' | 'op' | 'ref' | 'name' | 'fn' | 'text' | 'comment'
 export interface Span { start: number; end: number; kind: SpanKind }
 export interface Row {
   value: Num | null
-  /** a date, as days since 1970, or a number of days between two dates; neither counts in totals */
-  kind: 'date' | 'days' | null
+  /** a date, as days since 1970; a number of days between two dates; a time, in seconds. None is added to plain numbers in totals */
+  kind: 'date' | 'days' | 'time' | null
   error: ErrorCode | null
   subtotal: boolean
   excluded: boolean
@@ -26,16 +26,19 @@ export interface Row {
   /** the sum as it was understood, when it was written in words */
   read: string | null
 }
-export interface Result { rows: Row[]; total: Num; count: number }
+/** `time`: the note counts nothing but times, so the total is one too */
+export interface Result { rows: Row[]; total: Num; count: number; time: boolean }
 
 interface Token {
-  t: 'num' | 'ref' | 'name' | 'fn' | 'ans' | 'op' | 'date'
+  t: 'num' | 'ref' | 'name' | 'fn' | 'ans' | 'op' | 'date' | 'time'
   start: number
   end: number
   op?: string
   value?: Num
   /** "3 weeks": what is counted, when added to a date */
   unit?: Unit
+  /** "3 hours": seconds in one of what is counted */
+  clock?: number
   /** written as a word: "زائد", "خمسة" */
   said?: boolean
   /** a number that is just as well an ordinary word */
@@ -63,7 +66,7 @@ class CalcError extends Error {
   constructor(readonly code: ErrorCode) { super(code) }
 }
 
-const PI = D.acos(-1)
+const PI = D.acos(-1), E = new D(1).exp()
 const HALF_TURN = new D(180)
 type Fn = (args: Num[], angle: Angle) => Num
 const fromAngle = (x: Num, a: Angle) => a === 'deg' ? x.mul(PI).div(HALF_TURN) : x
@@ -95,6 +98,49 @@ function choose(a: Num[], ordered: boolean): Num {
   return ordered ? v : v.div(factorial(k)).toDecimalPlaces(0)
 }
 
+const gcd = (a: Num, b: Num): Num => b.isZero() ? a.abs() : gcd(b, a.mod(b))
+const whole = (a: Num[]) => { if (a.some(x => !x.isInteger())) throw new CalcError('math'); return some(a) }
+/** Mean of the squared distances from the average, over n - less values. */
+function variance(a: Num[], less: number): Num {
+  if (some(a).length <= less) throw new CalcError('math')
+  const mean = a.reduce((x, y) => x.add(y)).div(a.length)
+  return a.reduce((sum, x) => sum.add(x.sub(mean).pow(2)), new D(0)).div(a.length - less)
+}
+function root(a: Num[]): Num {
+  if (a.length !== 2) throw new CalcError('syntax')
+  const [x, n] = a
+  if (n.isZero()) throw new CalcError('math')
+  // the cube root of -8 is -2
+  return tidy(x.isNeg() && n.isInteger() && !n.mod(2).isZero() ? x.neg().pow(new D(1).div(n)).neg() : x.pow(new D(1).div(n)))
+}
+const inverse = (name: 'sin' | 'cos' | 'tan'): Fn => (a, g) => one(a, x => {
+  if (name === 'tan' && settle(fromAngle(x, g).cos()).isZero()) return new D(0)
+  const y = FUNCTIONS[name]([x], g)
+  if (y.isZero()) throw new CalcError('math')
+  return settle(new D(1).div(y))
+})
+/** Monthly payment for a loan: amount, yearly interest, number of months. */
+function loan(a: Num[]): Num {
+  if (a.length !== 3) throw new CalcError('syntax')
+  const [amount, rate, months] = a, r = rate.div(12)
+  if (!months.isInteger() || months.lt(1)) throw new CalcError('math')
+  return r.isZero() ? amount.div(months) : amount.mul(r).div(new D(1).sub(r.add(1).pow(months.neg())))
+}
+/** What an amount grows to: amount, yearly interest, years, and how often a year interest is added. */
+function compound(a: Num[]): Num {
+  if (a.length !== 3 && a.length !== 4) throw new CalcError('syntax')
+  const [amount, rate, years, times = new D(1)] = a
+  if (times.lte(0)) throw new CalcError('math')
+  return tidy(amount.mul(rate.div(times).add(1).pow(years.mul(times))))
+}
+/** Second input is a yearly interest: 6% and 6 are the same. */
+const RATED = ['loan', 'compound']
+/** Keep working when given times. */
+const TIMED = ['sum', 'avg', 'min', 'max', 'abs', 'median']
+/** f($1, $3) covers every line from 1 to 3 */
+const RANGED = ['sum', 'avg', 'median', 'stdev', 'stdevp', 'var']
+const ALIASES: Record<string, string> = { 'إذا': 'if', 'اذا': 'if', 'قسط': 'loan' }
+
 const FUNCTIONS: Record<string, Fn> = {
   // L/100km <-> km/L is the same operation in both directions
   lkm_kml: single(x => new D(100).div(x)),
@@ -109,11 +155,21 @@ const FUNCTIONS: Record<string, Fn> = {
   acos: (a, g) => one(a, x => settle(toAngle(x.acos(), g))),
   atan: (a, g) => one(a, x => settle(toAngle(x.atan(), g))),
   sinh: single(x => x.sinh()), cosh: single(x => x.cosh()), tanh: single(x => x.tanh()),
-  log: single(x => x.log(10)), log2: single(x => x.log(2)), ln: single(x => x.ln()), exp: single(x => x.exp()),
-  sqrt: single(x => x.sqrt()), cbrt: single(x => x.cbrt()), abs: single(x => x.abs()),
+  asinh: single(x => x.asinh()), acosh: single(x => x.acosh()), atanh: single(x => x.atanh()),
+  sec: inverse('cos'), csc: inverse('sin'), cot: inverse('tan'),
+  deg: single(x => tidy(toAngle(x, 'deg'))), rad: single(x => fromAngle(x, 'deg')),
+  log: a => a.length === 2 ? tidy(a[0].log(a[1])) : one(a, x => x.log(10)), log2: single(x => x.log(2)), ln: single(x => x.ln()), exp: single(x => x.exp()),
+  root, sqrt: single(x => x.sqrt()), cbrt: single(x => x.cbrt()), abs: single(x => x.abs()),
   round: rounder(D.ROUND_HALF_UP), rhup: rounder(D.ROUND_HALF_UP), rup: rounder(D.ROUND_UP), rdown: rounder(D.ROUND_DOWN),
   ceil: rounder(D.ROUND_CEIL), floor: rounder(D.ROUND_FLOOR),
   npr: a => choose(a, true), ncr: a => choose(a, false),
+  gcd: a => whole(a).reduce(gcd).abs(),
+  lcm: a => whole(a).reduce((x, y) => x.isZero() || y.isZero() ? new D(0) : x.mul(y).abs().div(gcd(x, y))).abs(),
+  median: a => { const s = [...some(a)].sort((x, y) => x.cmp(y)), m = s.length >> 1; return s.length % 2 ? s[m] : s[m - 1].add(s[m]).div(2) },
+  stdev: a => variance(a, 1).sqrt(), stdevp: a => variance(a, 0).sqrt(), var: a => variance(a, 1),
+  loan, compound,
+  // these three are worked out in evaluate()
+  if: a => some(a)[0], hours: a => some(a)[0], time: a => some(a)[0],
   min: a => D.min(...some(a)),
   max: a => D.max(...some(a)),
   sum: a => some(a).reduce((x, y) => x.add(y)),
@@ -133,6 +189,13 @@ const ASSIGN = /^\s*([\p{L}_][\p{L}\p{M}\p{N}_]*(?:\s+[\p{L}\p{N}_][\p{L}\p{M}\p
 const WORD = /[\p{L}\p{M}_][\p{L}\p{M}\p{N}_]*/uy
 const DATE = /(\d{1,2})\/(\d{1,2})\/(\d{4})(?!\d)/y
 const NUM_GROUPED = /\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?/y
+/** 2:30 or 2:30:15; "110: 5" and "5:500" are labels */
+const TIME = /(?<![\d.:])(\d{1,4}):([0-5]\d)(?::([0-5]\d))?(?!:?\d|\.\d)/y
+const TIMES = new RegExp(TIME.source, 'g')
+const SCIENTIFIC = /(?:\d+\.?\d*|\.\d+)[eE][+-]?\d{1,4}(?![\p{L}\d.])/uy
+const COMPARE = /[<>=!]=|<>|[<>=≤≥≠]/y
+const POWERS = '⁰¹²³⁴⁵⁶⁷⁸⁹', RAISED = /⁻?[⁰¹²³⁴-⁹]+/y
+const VULGAR: Record<string, [number, number]> = { '½': [1, 2], '¼': [1, 4], '¾': [3, 4], '⅓': [1, 3], '⅔': [2, 3] }
 const NUM = /\d+\.?\d*|\.\d+/y
 const REF = /\$(\d+)/y
 const SPACE = /\s+/y
@@ -179,8 +242,12 @@ class Names {
       const w = i ? exec(/[\p{L}\p{M}\p{N}_]+/uy, s, end) : exec(WORD, s, end)
       if (!w) break
       end += w[0].length
-      const target = this.map.get(key(s.slice(at, end)))
-      if (target) best = { end, target }
+      // "x²" is x, squared
+      const bare = end - (/[⁰¹²³⁴-⁹]+$/.exec(s.slice(at, end))?.[0].length ?? 0)
+      for (const stop of [end, bare]) {
+        const target = this.map.get(key(s.slice(at, stop)))
+        if (target) { best = { end: stop, target }; break }
+      }
     }
     return best
   }
@@ -289,6 +356,42 @@ function spanAt(s: string, at: number, names: Names): { parts: Part[]; value: Nu
   return parts.length ? { parts, value, end } : null
 }
 
+/** Reads "3 ساعات و20 دقيقة", "ساعتين وربع", "2h 30m", as seconds. A single "3 hours" stays a number. */
+function clockAt(s: string, at: number, names: Names): { value: Num; end: number } | null {
+  let value = new D(0), end = at, size = Infinity, parts = 0
+  for (;;) {
+    let from = skip(s, end)
+    if (parts) {
+      const and = /^(?:و\s*|and\s+|,\s*)/i.exec(s.slice(from))
+      if (and) from += and[0].length
+    }
+    if (names.match(s, from)) break
+    const m = exec(NUM, s, from), said = m ? null : numberAt(s, from, names)
+    const n = m ? number(m[0]) : said ? new D(said.value) : null, at = m ? from + m[0].length : said ? said.end : from
+    const half = n && andFraction(s, at, names)
+    // "2h30m" has no spaces
+    const w = exec(/[\p{L}\p{M}]+/uy, s, skip(s, half ? half.end : at))
+    if (!w) break
+    const word = plain(w[0]), unit = CLOCK.get(word) ?? (n ? CLOCK_SHORT.get(w[0]) : CLOCK_PAIRS.get(word))
+    if (!unit || unit >= size || (!n && /^[a-z]/.test(word))) break
+    const stop = w.index + w[0].length, more = half ? null : andFraction(s, stop, names)
+    value = value.add((n ?? new D(CLOCK.has(word) ? 1 : 2)).add(half?.by ?? 0).add(more?.by ?? 0).mul(unit))
+    size = unit
+    end = more?.end ?? stop
+    parts += more ? 2 : 1
+  }
+  return parts > 1 ? { value: tidy(value), end } : null
+}
+/** Reads "8:30", "5:15 pm" */
+function timeAt(s: string, at: number, names: Names): { value: Num; end: number } | null {
+  const m = exec(TIME, s, at)
+  if (!m) return null
+  let hours = Number(m[1]), end = at + m[0].length
+  const word = wordAt(s, skip(s, end), names), half = word && HALF_DAY.get(word.w)
+  if (half !== undefined && half !== null && hours >= 1 && hours <= 12) { hours = hours % 12 + half; end = word!.end }
+  return { value: new D(hours * 3600 + Number(m[2]) * 60 + Number(m[3] ?? 0)), end }
+}
+
 function exec(re: RegExp, s: string, at: number) {
   re.lastIndex = at
   return re.exec(s)
@@ -297,6 +400,8 @@ function exec(re: RegExp, s: string, at: number) {
 function tokenize(s: string, from: number, names: Names, own: Names, now: number): { tokens: Token[]; spans: Span[] } {
   const tokens: Token[] = [], spans: Span[] = []
   const parens: boolean[] = [] // true for a function call
+  const ifs: boolean[] = [] // true for the brackets of if()
+  let bar = false // inside |x|
   let i = from, gap = false, every: Part | null = null
   const add = (t: Omit<Token, 'start' | 'end' | 'gap'>, end: number, kind: SpanKind) => {
     tokens.push({ ...t, start: i, end, gap })
@@ -312,6 +417,34 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
     if ((m = exec(DATE, s, i))) {
       const day = dayNumber(Number(m[3]), Number(m[2]), Number(m[1])), end = i + m[0].length
       if (day === null) text(end); else add({ t: 'date', value: new D(day) }, end, 'num')
+      continue
+    }
+    const time = timeAt(s, i, names)
+    if (time) {
+      const last = tokens.at(-1), from = tokens.at(-2)
+      // "8:30 إلى 17:15", past midnight if need be
+      if (last?.op === 'till' && from?.t === 'time') {
+        tokens.pop()
+        from.value = time.value.sub(from.value!).add(86400).mod(86400)
+        from.end = time.end
+        spans.push({ start: i, end: time.end, kind: 'num' }); i = time.end; gap = false
+      } else add({ t: 'time', value: time.value }, time.end, 'num')
+      continue
+    }
+    if (tokens.at(-1)?.op === 'till') { tokens.pop(); spans.at(-1)!.kind = 'text'; gap = true }
+    const clock = clockAt(s, i, names)
+    if (clock) { add({ t: 'time', value: clock.value }, clock.end, 'num'); continue }
+    if ((m = exec(SCIENTIFIC, s, i))) { add({ t: 'num', value: new D(m[0]) }, i + m[0].length, 'num'); continue }
+    const before = tokens.at(-1), touching = !!before && !gap && before.end === i && (isValue(before) || before.op === ')')
+    if (touching && (m = exec(RAISED, s, i))) {
+      const digits = m[0].replace('⁻', '-').replace(/[^-]/g, c => String(POWERS.indexOf(c)))
+      tokens.push({ t: 'op', op: '^', start: i, end: i, gap: false })
+      add({ t: 'num', value: new D(digits) }, i + m[0].length, 'num'); continue
+    }
+    const vulgar = VULGAR[s[i]]
+    if (vulgar) {
+      const value = new D(vulgar[0]).div(vulgar[1])
+      if (touching && before!.t === 'num') { before!.value = before!.value!.add(value); before!.end = i + 1; spans.push({ start: i, end: i + 1, kind: 'num' }); i++ } else add({ t: 'num', value }, i + 1, 'num')
       continue
     }
     const inCall = parens[parens.length - 1] === true
@@ -352,6 +485,11 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
     }
     if ((m = exec(WORD, s, i))) {
       const w = m[0].toLowerCase(), end = i + m[0].length, bare = plain(w), last = tokens.at(-1), unit = UNITS.get(bare)
+      if (TILL.has(bare) && last?.t === 'time' && !gap) { add({ t: 'op', op: 'till' }, end, 'op'); continue }
+      const clock = CLOCK.get(bare)
+      if (clock && last && !gap && !last.unit && !last.clock && !/^\s*\(/.test(s.slice(end)) && (last.t === 'num' || last.t === 'ref' || last.t === 'name')) { last.clock = clock; last.end = end; text(end); continue }
+      // Euler's number, only as part of a sum: "e^2", "3 * e"
+      if (m[0] === 'e' && !gap && (/^\s*[\^*/+\-)]/.test(s.slice(end)) || (last?.op && '+-*/^('.includes(last.op)))) { add({ t: 'name', value: E }, end, 'name'); continue }
       const next = wordAt(s, skip(s, end), names), arithmetic = !!last?.op && '+-*/^'.includes(last.op)
       // "كل شهر", "شهريا", "في الشهر"
       const often = EVERY.has(bare) ? spanAt(s, end, names) : null, adverb = PERIODS.get(bare)
@@ -376,8 +514,9 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
       if (one && !gap && (last?.op === '+' || last?.op === '-') && tokens.at(-2)?.t === 'date') { add({ t: 'num', value: new D(unit ? 1 : 2), unit: one }, end, 'num'); continue }
       if (w === 'ans') { add({ t: 'ans' }, end, 'ref'); continue }
       if (w === 'mod') { add({ t: 'op', op: 'mod' }, end, 'op'); continue }
-      if (Object.hasOwn(FUNCTIONS, w) && /^\s*\(/.test(s.slice(end))) {
-        add({ t: 'fn', fn: w }, end, 'fn'); continue
+      const fn = Object.hasOwn(ALIASES, w) ? ALIASES[w] : w
+      if (Object.hasOwn(FUNCTIONS, fn) && /^\s*\(/.test(s.slice(end))) {
+        add({ t: 'fn', fn }, end, 'fn'); continue
       }
       const op = bare === ON ? '/' : OPERATORS.get(bare)
       if (op) { add({ t: 'op', op, said: true, near: bare === ON }, end, 'op'); continue }
@@ -405,16 +544,27 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
     }
     const c = s[i]
     if (c === '√') { add({ t: 'fn', fn: 'sqrt' }, i + 1, 'fn'); continue }
+    if (ifs.includes(true) && (m = exec(COMPARE, s, i))) {
+      add({ t: 'op', op: COMPARISONS[m[0]] }, i + m[0].length, 'op'); continue
+    }
+    if (c === '|' && (bar || s.includes('|', i + 1))) {
+      if (!bar) { add({ t: 'fn', fn: 'abs' }, i + 1, 'fn'); tokens.push({ t: 'op', op: '(', start: i, end: i, gap: false }) } else add({ t: 'op', op: ')' }, i + 1, 'op')
+      bar = !bar
+      continue
+    }
+    // sin(30°), whatever the setting is
+    if (c === '°' && inCall && touching && !/\p{L}/u.test(s[i + 1] ?? '')) { add({ t: 'op', op: '°' }, i + 1, 'op'); continue }
     // a comma after words belongs to the words: "ok, done 47 × 5"
     if (c === ',' && !inCall && (gap || !tokens.length)) { text(i + 1); continue }
     if ('+-*/^%!(),='.includes(c)) {
-      if (c === '(') parens.push(tokens.at(-1)?.t === 'fn')
-      if (c === ')') parens.pop()
+      if (c === '(') { parens.push(tokens.at(-1)?.t === 'fn'); ifs.push(tokens.at(-1)?.fn === 'if') }
+      if (c === ')') { parens.pop(); ifs.pop() }
       add({ t: 'op', op: c }, i + 1, 'op')
       continue
     }
     text(i + (s.codePointAt(i)! > 0xffff ? 2 : 1))
   }
+  if (tokens.at(-1)?.op === 'till') { tokens.pop(); [...spans].reverse().find(x => x.kind === 'op')!.kind = 'text' }
   return settleWords(settleSaid(tokens, spans, every), spans)
 }
 
@@ -467,11 +617,11 @@ function settleSaid(tokens: Token[], spans: Span[], every: Part | null): Token[]
 }
 
 /**
- * Dates and "of" are ordinary words unless they are part of a sum: "22/12/2026 coffee 5" is 5.
+ * Dates, times and "of" are ordinary words unless they are part of a sum: "22/12/2026 coffee 5" is 5.
  * Those that aren't become text.
  */
 function settleWords(tokens: Token[], spans: Span[]): { tokens: Token[]; spans: Span[] } {
-  if (!tokens.some(t => t.t === 'date' || t.op === 'of')) return { tokens, spans }
+  if (!tokens.some(t => t.t === 'date' || t.t === 'time' || t.op === 'of')) return { tokens, spans }
   const out: Token[] = []
   const sign = (t?: Token) => t?.op === '+' || t?.op === '-'
   const alone = tokens.filter(t => t.op !== '=').length === 1
@@ -479,7 +629,10 @@ function settleWords(tokens: Token[], spans: Span[]): { tokens: Token[]; spans: 
     const prev = out.at(-1), next = tokens[i + 1], then = tokens[i + 2]
     let keep = true
     if (t.op === 'of') keep = !!next && (isValue(next) || next.op === '(' || (next.op === '-' && !next.gap && then?.start === next.end))
-    else if (t.t === 'date') {
+    else if (t.t === 'time') {
+      const joins = (x?: Token) => !!x?.op && x.op !== '%' && x.op !== '!'
+      keep = alone || (joins(prev) && !t.gap) || !!prev?.frac || (joins(next) && !next!.gap && !then?.gap)
+    } else if (t.t === 'date') {
       const left = out.at(-2)
       const behind = sign(prev) && !t.gap && !!left && (left.t === 'date' || left.t === 'ref' || left.t === 'name' || left.op === ')' || !!left.unit)
       const ahead = (!prev || ['(', ',', '='].includes(prev.op ?? '')) && sign(next) && !next.gap && (!then
@@ -495,6 +648,8 @@ function settleWords(tokens: Token[], spans: Span[]): { tokens: Token[]; spans: 
   return { tokens: out, spans }
 }
 
+const COMPARISONS: Record<string, string> = { '<': '<', '>': '>', '<=': '<=', '>=': '>=', '≤': '<=', '≥': '>=', '=': '==', '==': '==', '!=': '!=', '<>': '!=', '≠': '!=' }
+const HANGING = ['+', '-', '*', '/', '^', 'mod', ',', '<', '>', '<=', '>=', '==', '!=']
 const isValue = (t: Token) => t.t !== 'op'
 
 /** What is left to evaluate once "=" and half-typed endings are dropped. */
@@ -506,12 +661,12 @@ function trimTokens(tokens: Token[]): Token[] {
   let end = t.length
   while (end && ['+', '-', '*', '/', '^', 'mod', '(', ','].includes(t[end - 1].op ?? '')) end--
   while (end && t[end - 1].t === 'fn') end--
-  while (end && ['+', '-', '*', '/', '^', 'mod', '(', ','].includes(t[end - 1].op ?? '')) end--
+  while (end && [...HANGING, '('].includes(t[end - 1].op ?? '')) end--
   // The bracket of a sum still being typed is already closed: "5 * (3 + )" counts as 5 * (3), "sqrt()" has no result yet
   const out: Token[] = []
   for (const x of t.slice(0, end)) {
     if (x.op === ')') {
-      while (['+', '-', '*', '/', '^', 'mod', ','].includes(out.at(-1)?.op ?? '')) out.pop()
+      while (HANGING.includes(out.at(-1)?.op ?? '')) out.pop()
       if (out.at(-1)?.op === '(') return []
     }
     out.push(x)
@@ -521,8 +676,8 @@ function trimTokens(tokens: Token[]): Token[] {
 
 interface Env {
   lookup(line: number): Val
-  /** counted values of lines from..to */
-  range(from: number, to: number): Num[]
+  /** counted values of lines from..to; times if there is nothing else */
+  range(from: number, to: number): { all: Num[]; time: boolean }
   ans(): Val
   angle: Angle
   /** user functions being worked out, to notice one that calls itself */
@@ -530,11 +685,11 @@ interface Env {
   /** calls made so far: functions built on each other can multiply without end */
   calls: { n: number }
   /** values of the inputs, inside a user function */
-  params?: Num[]
+  params?: Val[]
 }
 
-/** A number, a date (days since 1970) or a number of days. `pct` and `unit` tell how it was written. */
-interface Val { v: Num; date?: boolean; days?: boolean; pct?: boolean; unit?: Unit }
+/** A number, a date (days since 1970), a number of days or a time (seconds). `pct`, `unit` and `clock` tell how it was written. */
+interface Val { v: Num; date?: boolean; days?: boolean; time?: boolean; clock?: number; pct?: boolean; unit?: Unit }
 
 export interface UserFunction { name: string; params: string[]; body: string }
 interface Compiled { params: string[]; tokens(): Token[] }
@@ -569,7 +724,7 @@ export function checkFunction(f: UserFunction, functions: UserFunction[], consta
   const own = ownNames([...functions, f], constants), one = new D(1)
   try {
     evaluate(tokenize(`${normalize(f.name)}(${f.params.map(() => 1).join()})`, 0, new Names(), own, today()).tokens,
-      { lookup: () => ({ v: one }), range: () => [one], ans: () => ({ v: one }), angle: 'rad', active: new Set(), calls: { n: 0 } })
+      { lookup: () => ({ v: one }), range: () => ({ all: [one], time: false }), ans: () => ({ v: one }), angle: 'rad', active: new Set(), calls: { n: 0 } })
   } catch (e) {
     if (e instanceof UnknownWord) return { word: e.word }
     if (e instanceof CalcError && (e.code === 'syntax' || e.code === 'cycle')) return { error: e.code }
@@ -583,8 +738,19 @@ function evaluate(tokens: Token[], env: Env): Val {
   const peek = () => tokens[p]?.op
   const eat = (op: string) => peek() === op ? (p++, true) : false
 
-  /** Only adding and subtracting make sense for a date. */
-  const number = (x: Val): Num => { if (x.date) throw new CalcError('syntax'); return x.v }
+  /** Only adding and subtracting make sense for a date; a time can also be multiplied and divided. */
+  const number = (x: Val): Num => { if (x.date || x.time) throw new CalcError('syntax'); return x.v }
+  const seconds = (x: Val): Num => { if (x.time) return x.v; if (!x.clock) throw new CalcError('syntax'); return x.v.mul(x.clock) }
+  const product = (a: Val, b: Val): Val => {
+    if (a.date || b.date || (a.time && b.time)) throw new CalcError('syntax')
+    return { v: tidy(a.v.mul(b.v)), time: a.time || b.time, unit: a.unit ?? b.unit, clock: a.clock ?? b.clock }
+  }
+  /** Brings two values that are compared or added to the same measure. */
+  const sameKind = (a: Val, b: Val): { a: Num; b: Num; time: boolean } => {
+    if (a.date && b.date) return { a: a.v, b: b.v, time: false }
+    const time = !!(a.time || b.time || (a.clock && b.clock && a.clock !== b.clock))
+    return time ? { a: seconds(a), b: seconds(b), time } : { a: number(a), b: number(b), time }
+  }
 
   function add(): Val {
     let left = mul()
@@ -597,12 +763,12 @@ function evaluate(tokens: Token[], env: Env): Val {
         left = { v: left.v.sub(r.v), days: true }
       } else if (left.date || r.date) {
         const [date, by] = left.date ? [left, r] : [r, left]
-        if (by.pct || (r.date && sign < 0)) throw new CalcError('syntax')
+        if (by.pct || by.time || by.clock || (r.date && sign < 0)) throw new CalcError('syntax')
         left = { v: shiftDate(date.v, by.v.mul(sign), by.unit), date: true }
       } else {
         // 200 + 10% = 220
-        const amount = r.pct ? left.v.mul(r.v) : r.v
-        left = { v: tidy(sign > 0 ? left.v.add(amount) : left.v.sub(amount)), days: left.days || r.days }
+        const x = r.pct ? { a: left.v, b: left.v.mul(r.v), time: !!left.time } : sameKind(left, r)
+        left = { v: tidy(sign > 0 ? x.a.add(x.b) : x.a.sub(x.b)), days: left.days || r.days, time: x.time, clock: x.time ? undefined : r.pct || left.clock === r.clock ? left.clock : undefined }
       }
     }
   }
@@ -611,9 +777,13 @@ function evaluate(tokens: Token[], env: Env): Val {
     for (;;) {
       const op = eat('*') || eat('of') ? '*' : eat('/') ? '/' : eat('mod') ? 'mod' : ''
       if (!op) return left
-      const r = implicit(), a = number(left), b = number(r)
-      if (op !== '*' && b.isZero()) throw new CalcError('math')
-      left = { v: tidy(op === '*' ? a.mul(b) : op === '/' ? a.div(b) : a.mod(b)), unit: left.unit ?? r.unit }
+      const r = implicit()
+      if (op === '*') { left = product(left, r); continue }
+      if (r.v.isZero()) throw new CalcError('math')
+      // 2:30 / 0:30 = 5, but 2:30 / 2 = 1:15
+      const both = left.time && (r.time || !!r.clock), a = both ? left.v : left.time ? left.v : number(left), b = both ? seconds(r) : number(r)
+      if (left.time && !both && op === 'mod') throw new CalcError('syntax')
+      left = { v: tidy(op === '/' ? a.div(b) : a.mod(b)), time: left.time && (!both || op === 'mod'), unit: left.unit ?? r.unit, clock: both ? undefined : left.clock }
     }
   }
   // "10Half" and "2(3+4)" multiply, and bind tighter than "/"
@@ -621,12 +791,12 @@ function evaluate(tokens: Token[], env: Env): Val {
     let left = unary()
     for (;;) {
       const n = tokens[p]
-      if (!n || n.gap || !((n.t === 'num' && tokens[p - 1].frac) || n.t === 'name' || n.t === 'ref' || n.t === 'fn' || n.t === 'ans' || n.op === '(')) return left
-      left = { v: tidy(number(left).mul(number(power()))) }
+      if (!n || n.gap || !(((n.t === 'num' || n.t === 'time') && tokens[p - 1].frac) || n.t === 'name' || n.t === 'ref' || n.t === 'fn' || n.t === 'ans' || n.op === '(')) return left
+      left = product(left, power())
     }
   }
   function unary(): Val {
-    if (eat('-')) { const r = unary(); return { ...r, v: number(r).neg() } }
+    if (eat('-')) { const r = unary(); if (r.date) throw new CalcError('syntax'); return { ...r, v: r.v.neg() } }
     if (eat('+')) return unary()
     return power()
   }
@@ -634,35 +804,47 @@ function evaluate(tokens: Token[], env: Env): Val {
     let left = primary()
     for (;;) {
       if (eat('!')) left = { v: factorial(number(left)) }
+      else if (eat('°')) left = { v: angle === 'deg' ? number(left) : fromAngle(number(left), 'deg') }
       else if (eat('%')) left = { v: number(left).div(100), pct: true }
       else break
     }
-    if (eat('^')) return { v: number(left).pow(number(unary())) }
+    if (eat('^')) return { v: tidy(number(left).pow(number(unary()))) }
     return left
   }
   function primary(): Val {
     const t = tokens[p++]
     if (!t) throw new CalcError('syntax')
-    if (t.t === 'num') return { v: t.value!, unit: t.unit }
+    if (t.t === 'num') return { v: t.value!, unit: t.unit, clock: t.clock }
+    if (t.t === 'time') return { v: t.value!, time: true }
     if (t.t === 'date') return { v: t.value!, date: true }
-    if (t.t === 'ref') return { ...lookup(t.line!), unit: t.unit }
-    if (t.t === 'name') return { ...(t.param !== undefined ? { v: params![t.param] } : t.value ? { v: t.value } : lookup(t.line!)), unit: t.unit }
+    if (t.t === 'ref') return { ...lookup(t.line!), unit: t.unit, clock: t.clock }
+    if (t.t === 'name') return { ...(t.param !== undefined ? params![t.param] : t.value ? { v: t.value } : lookup(t.line!)), unit: t.unit, clock: t.clock }
     if (t.t === 'ans') return ans()
     if (t.t === 'fn') {
       // √16 works without brackets
       if (peek() !== '(' && t.end - t.start === 1) return { v: FUNCTIONS.sqrt([number(primary())], angle) }
       if (!eat('(')) throw new CalcError('syntax')
+      if (t.fn === 'if') return choice()
       // sum($1, $3) covers every line from 1 to 3
       const [x, sep, y, close] = tokens.slice(p, p + 4)
-      if ((t.fn === 'sum' || t.fn === 'avg') && x?.t === 'ref' && sep?.op === ',' && y?.t === 'ref' && (!close || close.op === ')')) {
+      if (RANGED.includes(t.fn!) && x?.t === 'ref' && sep?.op === ',' && y?.t === 'ref' && (!close || close.op === ')')) {
         p += 4
-        const all = range(Math.min(x.line!, y.line!), Math.max(x.line!, y.line!))
-        return { v: t.fn === 'sum' ? all.reduce((a, b) => a.add(b), new D(0)) : FUNCTIONS.avg(all, angle) }
+        const { all, time } = range(Math.min(x.line!, y.line!), Math.max(x.line!, y.line!))
+        if (time && !TIMED.includes(t.fn!)) throw new CalcError('syntax')
+        return { v: t.fn === 'sum' ? all.reduce((a, b) => a.add(b), new D(0)) : FUNCTIONS[t.fn!](all, angle), time }
       }
-      const args: Num[] = []
-      do args.push(number(add())); while (eat(','))
+      const args: Val[] = []
+      do args.push(add()); while (eat(','))
       if (!eat(')') && p < tokens.length) throw new CalcError('syntax')
-      return t.user ? callUser(t.user, args) : { v: FUNCTIONS[t.fn!](args, angle) }
+      if (t.user) return callUser(t.user, args.map(({ v, date, days, time }) => ({ v, date, days, time })))
+      if (t.fn === 'hours' || t.fn === 'time') {
+        if (args.length !== 1) throw new CalcError('syntax')
+        const x = args[0], inHours = x.time || x.clock ? tidy(seconds(x).div(3600)) : number(x)
+        return t.fn === 'hours' ? { v: inHours } : { v: inHours.mul(3600), time: true }
+      }
+      if (RATED.includes(t.fn!) && args[1] && !args[1].pct && args[1].v.abs().gte(1)) args[1] = { v: number(args[1]).div(100) }
+      const time = TIMED.includes(t.fn!) && args.some(x => x.time)
+      return { v: FUNCTIONS[t.fn!](args.map(time ? seconds : number), angle), time }
     }
     if (t.op === '(') {
       const v = add()
@@ -672,7 +854,24 @@ function evaluate(tokens: Token[], env: Env): Val {
     throw new CalcError('syntax')
   }
 
-  function callUser(f: Compiled, args: Num[]): Val {
+  /** if(a > b, x, y): only the chosen side is worked out, so the other may divide by zero */
+  function choice(): Val {
+    const a = add(), op = peek()
+    let yes = !a.v.isZero()
+    if (op && ['<', '>', '<=', '>=', '==', '!='].includes(op)) {
+      p++
+      const x = sameKind(a, add()), c = x.a.cmp(x.b)
+      yes = op === '<' ? c < 0 : op === '>' ? c > 0 : op === '<=' ? c <= 0 : op === '>=' ? c >= 0 : op === '==' ? c === 0 : c !== 0
+    }
+    const pass = () => { for (let depth = 0; p < tokens.length && (depth || (peek() !== ',' && peek() !== ')')); p++) depth += peek() === '(' ? 1 : peek() === ')' ? -1 : 0 }
+    const comma = () => { if (!eat(',')) throw new CalcError('syntax') }
+    comma()
+    let v: Val
+    if (yes) { v = add(); comma(); pass() } else { pass(); comma(); v = add() }
+    if (!eat(')') && p < tokens.length) throw new CalcError('syntax')
+    return v
+  }
+  function callUser(f: Compiled, args: Val[]): Val {
     if (args.length !== f.params.length) throw new CalcError('syntax')
     if (active.has(f)) throw new CalcError('cycle')
     if (++calls.n > 100_000) throw new CalcError('math')
@@ -739,7 +938,8 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         row.spans.push({ start: from - 1, end: from, kind: 'op' })
       }
       mark()
-      const colon = s.indexOf(':', from)
+      // the ":" of a time doesn't end a label
+      const colon = s.replace(TIMES, x => '0'.repeat(x.length)).indexOf(':', from)
       if (colon >= 0) {
         row.spans.push({ start: from, end: colon + 1, kind: 'comment' })
         from = colon + 1
@@ -776,19 +976,25 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
     if (r.error) throw new CalcError(r.error === 'cycle' ? 'cycle' : 'ref')
     if (dates[line]) return { v: dates[line], date: true }
     if (!r.value) throw new CalcError('ref')
-    return { v: r.value, date: r.kind === 'date', days: r.kind === 'days' }
+    return { v: r.value, date: r.kind === 'date', days: r.kind === 'days', time: r.kind === 'time' }
   }
-  const counts = (j: number) => rows[j].value !== null && !rows[j].kind && !rows[j].excluded && !rows[j].intermediate && !rows[j].subtotal
+  const counts = (j: number, time = false) => rows[j].value !== null && rows[j].kind === (time ? 'time' : null) && !rows[j].excluded && !rows[j].intermediate && !rows[j].subtotal
+  /** Plain numbers among these lines, or the times if there are no numbers. */
+  const counted = (lines: number[]) => {
+    const numbers = lines.filter(j => counts(j)), times = numbers.length ? [] : lines.filter(j => counts(j, true))
+    return { all: (times.length ? times : numbers).map(j => rows[j].value!), time: times.length > 0 }
+  }
+  const add = (all: Num[]) => all.reduce((a, b) => a.add(b), new D(0))
   const range = (from: number, to: number) => {
     if (from < 0 || to >= rows.length) throw new CalcError('ref')
-    const out: Num[] = []
+    const out: number[] = []
     for (let j = from; j <= to; j++) {
       if (state[j] === 1) throw new CalcError('cycle')
       run(j)
       if (rows[j].error) throw new CalcError(rows[j].error === 'cycle' ? 'cycle' : 'ref')
-      if (counts(j)) out.push(rows[j].value!)
+      out.push(j)
     }
-    return out
+    return counted(out)
   }
   const ansFor = (i: number) => () => {
     for (let j = i - 1; j >= 0; j--) {
@@ -804,17 +1010,19 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
     const row = rows[i]
     try {
       if (row.subtotal) {
-        let sum = new D(0)
+        const above: number[] = []
         for (let j = i - 1; j >= 0 && !rows[j].subtotal; j--) {
           if (state[j] === 1) throw new CalcError('cycle')
           run(j)
-          if (counts(j)) sum = sum.add(rows[j].value!)
+          above.push(j)
         }
-        row.value = sum
+        const { all, time } = counted(above)
+        row.value = add(all)
+        if (time) row.kind = 'time'
       } else if (parsed[i].length) {
         const x = evaluate(parsed[i], { lookup, range, ans: ansFor(i), angle, active, calls })
         if (x.date && parsed[i].length === 1 && parsed[i][0].t === 'date') dates[i] = x.v
-        else { row.value = x.v; row.kind = x.date ? 'date' : x.days ? 'days' : null }
+        else { row.value = x.v; row.kind = x.date ? 'date' : x.days ? 'days' : x.time ? 'time' : null }
       }
     } catch (e) {
       row.error = e instanceof CalcError ? e.code : 'math'
@@ -822,12 +1030,9 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
     state[i] = 2
   }
 
-  let total = new D(0), count = 0
-  rows.forEach((row, i) => {
-    run(i)
-    if (counts(i)) { total = total.add(row.value!); count++ }
-  })
-  return { rows, total, count }
+  rows.forEach((_, i) => run(i))
+  const { all, time } = counted(rows.map((_, i) => i))
+  return { rows, total: add(all), count: all.length, time }
 }
 
 const MODES = { half: D.ROUND_HALF_UP, down: D.ROUND_DOWN, up: D.ROUND_UP, even: D.ROUND_HALF_EVEN } as const
@@ -842,4 +1047,25 @@ export function format(v: Num, f: Format): string {
   if (!f.group) return s
   const [int, frac] = s.split('.')
   return int.replace(/\B(?=(\d{3})+$)/g, ',') + (frac ? '.' + frac : '')
+}
+
+/** 9000 seconds as 2:30, with seconds only if there are any. */
+export function formatTime(v: Num): string {
+  const s = v.abs().toDecimalPlaces(0, D.ROUND_HALF_UP), p = (n: Num) => n.toFixed().padStart(2, '0'), left = s.mod(60)
+  return (v.isNeg() && !s.isZero() ? '-' : '') + s.div(3600).floor().toFixed() + ':' + p(s.div(60).floor().mod(60)) + (left.isZero() ? '' : ':' + p(left))
+}
+export const inHours = (v: Num) => v.div(3600)
+
+/** 0.8333… as 5/6, or null when no small fraction is exactly this value. */
+export function asFraction(v: Num): string | null {
+  if (v.isInteger() || v.abs().gte(1e6)) return null
+  let x = v.abs(), [a, b, c, d] = [1, 0, 0, 1]
+  for (let i = 0; i < 20; i++) {
+    const n = x.floor().toNumber();
+    [a, b, c, d] = [a * n + b, a, c * n + d, c]
+    if (c > 1000) return null
+    if (new D(a).div(c).sub(v.abs()).abs().lt('1e-28')) return `${v.isNeg() ? '-' : ''}${a}/${c}`
+    x = new D(1).div(x.sub(n))
+  }
+  return null
 }

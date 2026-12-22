@@ -11,7 +11,7 @@ test('only the favourite keypad is on by default', () => {
 test('stored keypads survive, damaged ones are dropped', () => {
   const mine = { ...readyKeypads()[1], id: 'abc', name: 'shop', on: true }
   const r = cleanKeypads([mine, { id: 'bad', keys: [1] }, { ...mine, id: 'evil', keys: Array(20).fill(['c:hack', null, null]) }])
-  expect(r.map(p => p.id)).toEqual(['abc', 'mine', 'numeric', 'math', 'units', 'ext'])
+  expect(r.map(p => p.id)).toEqual(['abc', 'mine', 'numeric', 'math', 'units', 'ext', 'sci'])
   expect(r.filter(p => p.on).map(p => p.id)).toEqual(['abc'])
   expect(cleanKeypads([{ ...mine, on: false }]).filter(p => p.on).map(p => p.id)).toEqual(['mine'])
   expect(cleanKeypads(JSON.parse(JSON.stringify(readyKeypads())))).toEqual(readyKeypads())

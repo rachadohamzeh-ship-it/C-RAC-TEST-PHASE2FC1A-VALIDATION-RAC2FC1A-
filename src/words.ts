@@ -48,3 +48,10 @@ export const PER: Record<Unit, Record<Unit, [number, number]>> = {
 }
 export const TODAY = list('today اليوم')
 export const OF = list('of من')
+
+/** Parts of an hour, in seconds. The single letters only count in "2h 30m". */
+export const CLOCK = table([3600, 'ساعة ساعات ساعه hour hours hr hrs h'], [60, 'دقيقة دقائق دقايق minute minutes min mins'], [1, 'ثانية ثواني ثوان second seconds sec secs'])
+export const CLOCK_SHORT = new Map([['m', 60], ['s', 1]])
+export const CLOCK_PAIRS = table([3600, 'ساعتين ساعتان'], [60, 'دقيقتين دقيقتان'], [1, 'ثانيتين ثانيتان'])
+export const HALF_DAY = table([0, 'am ص صباحا'], [12, 'pm م مساء'])
+export const TILL = list('إلى حتى لحد to until till')

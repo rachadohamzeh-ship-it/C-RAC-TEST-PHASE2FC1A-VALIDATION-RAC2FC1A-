@@ -1,5 +1,5 @@
 import { expect, test, describe } from 'vitest'
-import { checkFunction, compute, format, formatDate, type Format } from '../src/engine'
+import { checkFunction, compute, format, formatDate, type Format, asFraction, formatTime } from '../src/engine'
 
 const F: Format = { decimals: 3, rounding: 'half', fixed: false, group: false }
 const C = [{ name: 'Half', value: '.5' }, { name: 'Quarter', value: '.25' }]
@@ -218,4 +218,45 @@ test('a third of three is exactly one', () => {
   expect(v('12345678901234567890123456789012 + 1')).toBe('12345678901234567890123456789013')
   expect(v('كم نصف 80؟')).toBe('40')
   expect(v('١٧ بالمئة من ٣٧٠')).toBe('62.9')
+})
+
+describe('a complete calculator', () => {
+  const show = (r: { value: any; kind: string | null; error: string | null }) => r.error ? '!' + r.error : !r.value ? '' : r.kind === 'time' ? formatTime(r.value) : r.kind === 'date' ? formatDate(r.value) : format(r.value, { ...F, decimals: 6 })
+  const each = (list: Record<string, string>, angle: 'deg' | 'rad' = 'deg') => { for (const [s, want] of Object.entries(list)) expect.soft(show(compute([s], new Set(), C, angle, [], 20809).rows[0]), s).toBe(want) }
+  const note = (s: string) => { const r = compute(s.split('\n'), new Set(), []); return [...r.rows.map(show), r.time ? formatTime(r.total) : r.total.toFixed()] }
+  test('pasted signs', () => each({ '5²': '25', '2 * 3³ + 1': '55', '10⁻²': '0.01', '(1+2)²': '9', '1e5 * 2': '200000', '1.5e3': '1500', '2e-3': '0.002', '|−5|': '5', '3 + |2 - 7| * 2': '13', '5½': '5.5', '½ * 8': '4', 'غرفة 20 م²': '20', 'قهوة | 5': '5', '3 em 5': '!syntax' }))
+  test('times', () => each({
+    '2:30 + 1:45': '4:15', '3 ساعات و20 دقيقة': '3:20', '2h 30m + 1h 45m': '4:15', '2h30m': '2:30', 'ساعتين وربع': '2:15', 'ساعة ونصف': '1:30', '3 ساعات + 20 دقيقة': '3:20', '3 hours and 20 minutes': '3:20', '٢:٣٠ + ٠:٤٥': '3:15',
+    '2:30 * 2': '5:00', '2 * 2:30': '5:00', '5:00 / 2': '2:30', '5:00 / 0:30': '10', 'نصف 5:00': '2:30', '1:00 - 2:30': '-1:30', '1:59:30 + 0:00:45': '2:00:15', '2:00 + 10%': '2:12', '8:30 إلى 17:15': '8:45', 'من 22:00 إلى 6:30': '8:30', 'دوام: 8:30 ص إلى 5:15 م': '8:45', '9:00 am to 5:00 pm': '8:00',
+    'hours(2:30) * 20': '50', 'hours(3 ساعات و30 دقيقة)': '3.5', 'time(2.5)': '2:30', 'sum(2:30, 1:45)': '4:15', 'avg(2:00, 3:00)': '2:30', 'أحمد: 2:30': '2:30', 'موعد 8:30': '8:30', '2:30 + 45 دقيقة': '3:15',
+    '2:30 + 5': '!syntax', '2:30 * 1:00': '!syntax', 'sin(2:30)': '!syntax', '50 / 2:30': '!syntax', '22/12/2026 + 5 ساعات': '!syntax',
+  }))
+  test('what was a number stays one', () => each({
+    '3 ساعات * 20': '60', '(3 ساعات + 2 ساعات) * 20': '100', '40 دقيقة + 50 دقيقة': '90', 'شاي 5 دقائق': '5', '8:30 قهوة 5': '5', 'الساعة 8:30: قهوة 5': '5', 'قهوة 5 الساعة 8:30': '5', 'تاكسي ساعة 8': '8', 'بند 5: 500': '500', 'بند 5:500': '500', 'if 5': '5', '8:30 - قهوة 5': '-5', '8:30 - 5': '!syntax', 'e 5': '5', '5 > 3': '!syntax', 'إذا 5': '5', 'نص ساعة 8': '8', 'ساعتين 40': '40', '3 ساعات و20 شاي': '23',
+  }))
+  test('times in totals', () => {
+    expect(note('2:30\n1:45\nمجموع فرعي\nsum($1, $2)')).toEqual(['2:30', '1:45', '4:15', '4:15', '8:30'])
+    expect(note('2:30\n20\nhours($1) * $2\nمجموع فرعي')).toEqual(['2:30', '20', '50', '70', '70'])
+  })
+  test('functions', () => each({
+    'log(8, 2)': '3', 'log(1000)': '3', 'root(27, 3)': '3', 'root(-8, 3)': '-2', 'root(81, 4)': '3', 'root(-4, 2)': '!math', 'gcd(12, 18)': '6', 'gcd(12, 18, 8)': '2', 'lcm(4, 6)': '12', 'gcd(1.5, 3)': '!math',
+    'median(3, 9, 5)': '5', 'median(1, 2, 3, 10)': '2.5', 'stdev(2, 4, 6)': '2', 'stdevp(2, 4, 6)': '1.632993', 'var(2, 4, 6)': '4', 'stdev(5)': '!math',
+    'e^2': '7.389056', '3 * e': '8.154845', 'ln(e)': '1', 'sec(60)': '2', 'csc(30)': '2', 'cot(45)': '1', 'cot(90)': '0', 'csc(0)': '!math', 'sinh(asinh(2))': '2', 'deg(π)': '180', 'sin(rad(180))': '0.054804',
+    'loan(10000, 6%, 24)': '443.206103', 'loan(10000, 6, 24)': '443.206103', 'loan(1200, 0, 12)': '100', 'قسط(1200, 0, 12)': '100', 'compound(1000, 5%, 2)': '1102.5', 'compound(1000, 12, 1, 12)': '1126.82503',
+  }))
+  test('degree sign', () => { each({ 'sin(30°)': '0.5' }, 'rad'); each({ 'sin(30°)': '0.5', 'حرارة 30° 5': '!syntax' }) })
+  test('conditions', () => {
+    each({ 'if(5 > 3, 10, 20)': '10', 'if(5 < 3, 10, 20)': '20', 'if(5 = 5, 1, 0)': '1', 'if(5 ≠ 5, 1, 0)': '0', 'if(5 <= 4, 1, 1/0)': '!math', 'if(5 >= 4, 1, 1/0)': '1', 'إذا(2 > 1, 7, 8) + 1': '8', 'if(1 > 2, 1, if(3 > 2, (4), 5)) * 2': '8', 'if(2:30 > 2 ساعات, 1, 0)': '1', 'if(5 > 3, 1)': '!syntax' })
+    expect(note('1500\nif($1 > 1000, $1 - 10%, $1)\nخصم = if($1 = 0, 0, 5/$1)').slice(0, 2)).toEqual(['1500', '1350'])
+    const f = { name: 'سعر', params: ['x'], body: 'if(x >= 100, x - 10%, x)' }
+    expect(checkFunction(f, [], [])).toBe(null)
+    expect(compute(['سعر(200)', 'سعر(50)'], new Set(), [], 'rad', [f]).rows.map(show)).toEqual(['180', '50'])
+    const wage = { name: 'أجر', params: ['t'], body: 'hours(t) * 20' }
+    expect(checkFunction(wage, [], [])).toBe(null)
+    expect(show(compute(['أجر(2:30)'], new Set(), [], 'rad', [wage]).rows[0])).toBe('50')
+  })
+  test('as a fraction', () => {
+    const f = (s: string) => asFraction(compute([s], new Set(), []).rows[0].value!)
+    expect(['1/2 + 1/3', '0.75', '-1/3', '5', 'π', '√2'].map(f)).toEqual(['5/6', '3/4', '-1/3', null, null, null])
+  })
 })
