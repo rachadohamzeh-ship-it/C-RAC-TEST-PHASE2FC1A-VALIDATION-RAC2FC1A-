@@ -3,6 +3,8 @@ export const LRM = '\u200e'
 
 export interface Edit { text: string; start: number; end: number }
 
+/** A mark between Arabic digits that belong together, as in ٢٢/١٢/٢٠٢٦ */
+export const INSIDE = /(?<=[٠-٩۰-۹])\u200e(?=[/:.,٫٬،][٠-٩۰-۹])/g
 /**
  * Arabic words flip the visual order of the numbers after them ("rent - 10" would read "10 - rent").
  * An invisible left-to-right mark after the word keeps the sum in its written order,
@@ -14,7 +16,8 @@ export function keepOrder(text: string, caret: number, always = false): { text: 
     const at = base
     base += line.length + 1
     if (!always && !/[\d$٠-٩۰-۹]/.test(line)) return line
-    return line.replace(/[\u0600-\u06ff\u0750-\u077f]+(?=[ \t]*(?:[^\u0600-\u06ff\u0750-\u077f\s\u200e]|و\u200e?[ \t]*[\d٠-٩۰-۹]))/g, (m, off: number) => {
+    // no mark inside a number, date or time
+    return line.replace(INSIDE, (_, off: number) => { if (at + off + 1 < caret) shift--; return '' }).replace(/[\u0600-\u06ff\u0750-\u077f]+(?![/:.,][٠-٩۰-۹])(?=[ \t]*(?:[^\u0600-\u06ff\u0750-\u077f\s\u200e]|و\u200e?[ \t]*[\d٠-٩۰-۹]))/g, (m, off: number) => {
       if (at + off + m.length <= caret) shift++
       return m + LRM
     })
@@ -32,9 +35,9 @@ export const stripMarks = (s: string) => s.replaceAll(LRM, '')
 
 /**
  * After lines were added or removed, keep "$n" references and excluded lines attached to the
- * lines they meant. A reference to a deleted line becomes "$0", which shows as an error.
+ * lines they meant. `was` is the edited line as it was before typing in it. A reference to a deleted line becomes "$0", which shows as an error.
  */
-export function followLines(before: string, after: string, excluded: ReadonlySet<number>, caret: number) {
+export function followLines(before: string, after: string, excluded: ReadonlySet<number>, caret: number, was?: string) {
   if (!after.trim()) return { text: after, excluded: new Set<number>(), caret }
   const a = before.split('\n'), b = after.split('\n')
   let pre = 0
@@ -45,8 +48,11 @@ export function followLines(before: string, after: string, excluded: ReadonlySet
   if (!delta) return { text: after, excluded: new Set(excluded), caret }
 
   const midA = a.slice(pre, a.length - suf), midB = b.slice(pre, b.length - suf)
+  // A new line typed in front of an old one, then Enter: the old line is the second half
+  const second = delta === 1 && midA.length === 1 && midB.length === 2 && !!was?.trim() && midB[1] === was && midB.join('') === midA[0]
   const map = (k: number) =>
     k < pre ? k
+      : second && k === pre ? k + 1
       : k >= a.length - suf ? k + delta
         : midB.length ? pre + Math.min(k - pre, midB.length - 1) : -1
   const sameContent = midA.join('') === midB.join('') // a line was split or joined

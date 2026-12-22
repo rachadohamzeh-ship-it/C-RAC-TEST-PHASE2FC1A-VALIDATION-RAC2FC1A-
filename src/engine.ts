@@ -1,7 +1,7 @@
 // Calculation engine: turns the lines of a note into results. No DOM access.
 import Decimal from 'decimal.js'
 import type { Rates } from './rates'
-import { BASES, CENTS, CLOCK, CLOCK_PAIRS, CLOCK_SHORT, CURRENCIES, CURRENCY_PAIRS, DURING, EVERY, FRACTIONS, HALF_DAY, HOW_MUCH, INTO, MEASURES, NUMBERS, OF, ON, OPERATORS, PAIRS, PER, PERCENT, PERIODS, plain, SCALES, SHORT_SCALES, SHY, SPAN, TILL, TODAY, UNITS, UNKNOWN, type Unit } from './words'
+import { BARE, BASES, CENTS, CLOCK, CLOCK_PAIRS, CLOCK_SHORT, CURRENCIES, CURRENCY_PAIRS, DURING, EVERY, FRACTIONS, HALF_DAY, HOW_MUCH, INTO, LEFT_OVER, LISTS, MEASURE_PAIRS, MEASURES, NUMBERS, OF, ON, OPERATORS, PAIRS, PARTS, PER, PERCENT, PERIODS, plain, SCALES, SHORT_SCALES, SHY, SPAN, TEMPERATURES, THREE, TILL, TODAY, UNITS, UNKNOWN, type Unit } from './words'
 
 const D = Decimal.clone({ precision: 34, maxE: 5000, minE: -5000 })
 export type Num = Decimal
@@ -9,7 +9,7 @@ export type Num = Decimal
 export type Rounding = 'half' | 'down' | 'up' | 'even'
 export type Angle = 'rad' | 'deg'
 export interface Format { decimals: number; rounding: Rounding; fixed: boolean; group: boolean }
-export type ErrorCode = 'syntax' | 'ref' | 'cycle' | 'math' | 'many' | 'none' | 'any' | 'lost'
+export type ErrorCode = 'syntax' | 'ref' | 'cycle' | 'math' | 'many' | 'none' | 'any' | 'lost' | 'rate' | 'mixed'
 export type SpanKind = 'num' | 'op' | 'ref' | 'name' | 'fn' | 'text' | 'comment' | 'subtotal' | 'box'
 export interface Span { start: number; end: number; kind: SpanKind }
 export interface Row {
@@ -26,7 +26,7 @@ export interface Row {
   spans: Span[]
   /** what the letter of an equation can be; `more`: found by searching, so there may be others */
   solution: { name: string; roots: Num[]; more: boolean } | null
-  /** currency it was converted to */
+  /** currency or unit it was converted to */
   currency: string | null
   /** to be written in this base */
   base: number | null
@@ -36,7 +36,7 @@ export interface Row {
   read: string | null
 }
 /** `time`: the note counts nothing but times, so the total is one too */
-export interface Result { rows: Row[]; total: Num; count: number; time: boolean }
+export interface Result { rows: Row[]; total: Num; count: number; time: boolean; /** currency of the total, if lines in several were converted */ currency: string | null; /** several currencies that can't be added up */ mixed: boolean }
 
 interface Token {
   t: 'num' | 'ref' | 'name' | 'fn' | 'ans' | 'op' | 'date' | 'time'
@@ -48,10 +48,14 @@ interface Token {
   unit?: Unit
   /** "3 hours": seconds in one of what is counted */
   clock?: number
-  /** "100 USD" */
+  /** "100 USD", "3 كيلو": what the number counts */
   cur?: string
+  /** "sin 90" */
+  bare?: boolean
+  /** hours, when paid by the hour */
+  hours?: Num
   /** what "to" converts to: a currency or a base; `soft`: "300 بالدولار" may only name the currency */
-  into?: { cur?: string; base?: number; soft?: boolean }
+  into?: { cur?: string; base?: number; soft?: boolean; clock?: number; unit?: Unit; label?: string }
   /** written in binary or hexadecimal */
   digital?: boolean
   /** written as a word: "زائد", "خمسة" */
@@ -154,7 +158,7 @@ const RATED = ['loan', 'compound']
 const TIMED = ['sum', 'avg', 'min', 'max', 'abs', 'median']
 /** f($1, $3) covers every line from 1 to 3 */
 const RANGED = ['sum', 'avg', 'median', 'stdev', 'stdevp', 'var']
-const ALIASES: Record<string, string> = { 'إذا': 'if', 'اذا': 'if', 'قسط': 'loan' }
+const ALIASES: Record<string, string> = { log10: 'log', mean: 'avg', trunc: 'rdown', 'إذا': 'if', 'اذا': 'if', 'قسط': 'loan' }
 
 const FUNCTIONS: Record<string, Fn> = {
   // L/100km <-> km/L is the same operation in both directions
@@ -220,7 +224,7 @@ const SPACE = /\s+/y
 
 /** Same-length normalisation, so offsets still match the original text. */
 export function normalize(s: string): string {
-  return s.replace(/[\u200e\u200f٠-٩۰-۹٫٬،؛٪×÷−]/g, c => {
+  return s.replace(/[\u200e\u200f٠-٩۰-۹٫٬،؛٪×÷−–]/g, c => {
     const n = c.charCodeAt(0)
     if (n >= 0x660 && n <= 0x669) return String(n - 0x660)
     if (n >= 0x6f0 && n <= 0x6f9) return String(n - 0x6f0)
@@ -231,7 +235,7 @@ export function normalize(s: string): string {
       case '٪': return '%'
       case '×': return '*'
       case '÷': return '/'
-      case '−': return '-'
+      case '−': case '–': return '-'
     }
     return ' '
   })
@@ -308,6 +312,8 @@ function scaleAt(s: string, at: number, names: Names): { by: number; end: number
   const sp = exec(SPACE, s, at), start = at + (sp?.[0].length ?? 0), m = exec(WORD, s, start)
   if (!m || names.match(s, start)) return null
   const by = SCALES.get(plain(m[0])) ?? (sp ? undefined : SHORT_SCALES.get(m[0]))
+  // "3 مية", but not "15 مية"
+  if (!by && NUMBERS.get(plain(m[0])) === 100 && /(?<![\d.,])[1-9]$/.test(s.slice(0, at))) return { by: 100, end: start + m[0].length }
   return by ? { by, end: start + m[0].length } : null
 }
 const AND = /\s*و\s*(?=\d)/y
@@ -337,19 +343,30 @@ function numberAt(s: string, at: number, names: Names): { value: number; end: nu
       if (v === 10 && last < 10) cur += 10
       else if (v === 100 && last > 2 && last < 10) cur += last * 99
       else break
-    } else if (scale && !and) { total += (cur || 1) * v; cur = 0 } else if (v >= 1000) { total += cur + v; cur = 0 } else cur += v
+    } else if (scale && !and) { if (n && !cur) total *= v; else { total += (cur || 1) * v; cur = 0 } } else if (v >= 1000) { total += cur + v; cur = 0 } else cur += v
     if (!n) shy = SHY.has(word.raw)
     last = v; end = word.end; n++
   }
   return n ? { value: total + cur, end, last, shy: shy && n === 1 } : null
 }
 
-/** "ونصف" behind a number: 5 ونصف, مليون ونصف */
+/** Reads "نصف", "ثلاثة أرباع", "خمس" in front of a number. */
+function fractionAt(s: string, at: number, names: Names): { f: [number, number]; end: number } | null {
+  const word = wordAt(s, at, names)
+  if (!word) return null
+  const f = FRACTIONS.get(word.w)
+  if (f) return { f, end: word.end }
+  const next = wordAt(s, skip(s, word.end), names)
+  if (THREE.has(word.w) && next?.w === 'ارباع') return { f: [3, 4], end: next.end }
+  const part = PARTS.get(word.w)
+  return part && (/^\s*\d/.test(s.slice(word.end)) || (next?.w.startsWith('ال') && NUMBERS.has(next.w.slice(2)))) ? { f: [1, part], end: word.end } : null
+}
+/** "ونصف" and "إلا ربع" behind a number: 5 ونصف, مليون إلا ربع */
 function andFraction(s: string, at: number, names: Names): { by: Num; end: number } | null {
-  let word = wordAt(s, skip(s, at), names)
-  if (word?.w === 'و') { word = wordAt(s, skip(s, word.end), names); if (word) word.w = 'و' + word.w }
-  const f = word?.w[0] === 'و' && FRACTIONS.get(word.w.slice(1))
-  return f ? { by: new D(f[0]).div(f[1]), end: word!.end } : null
+  const from = skip(s, at), word = wordAt(s, from, names), less = word?.w === 'الا'
+  if (!word || (!less && word.w[0] !== 'و')) return null
+  const x = fractionAt(s, skip(s, less ? word.end : from + 1), names)
+  return x && !/^\s*\d/.test(s.slice(x.end)) ? { by: new D(x.f[0]).div(x.f[1]).mul(less ? -1 : 1), end: x.end } : null
 }
 
 /** "and a half" is half of the last large unit: half a million, but only 0.5 after 25 */
@@ -361,11 +378,16 @@ function spanAt(s: string, at: number, names: Names): { parts: Part[]; value: Nu
   const parts: Part[] = []
   let end = at, value: Num | null = null
   for (;;) {
-    let from = skip(s, end)
-    if (parts.length) { if (s[from] !== 'و') break; from = skip(s, from + 1) }
-    const m = exec(NUM_GROUPED, s, from) ?? exec(NUM, s, from), said = m ? null : numberAt(s, from, names)
-    let n = m ? number(m[0]) : said ? new D(said.value) : null
-    const unitFrom = m ? from + m[0].length : said ? said.end : from
+    let from = skip(s, end), sign = 1
+    if (parts.length) {
+      const link = /^(?:و\s*|(ناقص|إلا|الا|-)\s+)/.exec(s.slice(from))
+      if (!link) break
+      if (link[1]) sign = -1
+      from += link[0].length
+    }
+    const m = exec(NUM_GROUPED, s, from) ?? exec(NUM, s, from), part = m ? null : fractionAt(s, from, names), said = m || part ? null : numberAt(s, from, names)
+    let n = m ? number(m[0]) : part ? new D(part.f[0]).div(part.f[1]) : said ? new D(said.value) : null
+    const unitFrom = m ? from + m[0].length : part ? part.end : said ? said.end : from
     const half = n && andFraction(s, unitFrom, names)
     if (n && half) n = n.add(half.by)
     const word = wordAt(s, skip(s, half ? half.end : unitFrom), names)
@@ -374,7 +396,7 @@ function spanAt(s: string, at: number, names: Names): { parts: Part[]; value: Nu
     const pair = n ? undefined : PAIRS.get(bare), unit = UNITS.get(bare) ?? pair
     if (!unit) break
     const more = half ? null : andFraction(s, word.end, names)
-    parts.push({ n: (n ?? new D(pair ? 2 : 1)).add(more?.by ?? 0), unit })
+    parts.push({ n: (n ?? new D(pair ? 2 : 1)).add(more?.by ?? 0).mul(sign), unit })
     if (n) value ??= n
     end = more?.end ?? word.end
   }
@@ -410,7 +432,7 @@ function clockAt(s: string, at: number, names: Names): { value: Num; end: number
 /** Reads "دولار", "ليرة تركية", "USD". `any`: also "try" in small letters, which is a word elsewhere. */
 function currencyAt(s: string, at: number, names: Names, any = false): { cur: string; end: number } | null {
   const sign = CURRENCIES.get(s[at] ?? '')
-  if (sign && !/[\p{L}$]/u.test(s[at])) return { cur: sign, end: at + 1 }
+  if (sign && !/\p{L}/u.test(s[at]) && !/^\$\d/.test(s.slice(at))) return { cur: sign, end: at + 1 }
   const one = wordAt(s, at, names)
   if (!one) return null
   const bare = (w: string) => w.startsWith('ال') ? w.slice(2) : w
@@ -419,6 +441,15 @@ function currencyAt(s: string, at: number, names: Names, any = false): { cur: st
   const code = any ? one.raw.toUpperCase() : one.raw
   const cur = CURRENCIES.get(bare(one.w)) ?? (/^[A-Z]{3}$/.test(code) && CODE.has(code) ? code : undefined)
   return cur ? { cur, end: one.end } : null
+}
+const w0 = (raw: string) => raw.replace(/^ال/, '')
+/** The currency or measure behind a number: "دولار", "كيلو" */
+function countedAt(s: string, at: number, names: Names): { cur: string; end: number } | null {
+  const word = wordAt(s, at, names)
+  if (word && MEASURES.has(word.w)) return { cur: word.w, end: word.end }
+  if (word && CENTS.has(word.w)) return { cur: 'USC', end: word.end }
+  if (word && TEMPERATURES.has(word.w)) return { cur: TEMPERATURES.get(word.w)!, end: word.end }
+  return currencyAt(s, at, names)
 }
 /** Reads "إلى ليرة", "بالليرة", "to hex" */
 function intoAt(s: string, at: number, names: Names): { into: NonNullable<Token['into']>; end: number } | null {
@@ -429,7 +460,39 @@ function intoAt(s: string, at: number, names: Names): { into: NonNullable<Token[
   const to = joined ? null : wordAt(s, from, names), base = BASES.get(joined ? word.w.slice(3) : to?.w.replace(/^ال/, '') ?? '')
   if (base) return { into: { base }, end: joined ? word.end : to!.end }
   const cur = currencyAt(s, from, names, !joined)
+  if (!cur && to) {
+    const w = to.w.replace(/^ال/, ''), clock = CLOCK.get(w), unit = UNITS.get(w), degree = TEMPERATURES.get(w)
+    if (degree) return { into: { cur: degree }, end: to.end }
+    if (clock) return { into: { clock, label: w0(to.raw) }, end: to.end }
+    if (unit) return { into: { unit, label: w0(to.raw) }, end: to.end }
+    if (MEASURES.has(w)) return { into: { cur: w }, end: to.end }
+    // six countries have a dinar
+    if (w === 'دينار') return { into: { cur: '?' }, end: to.end }
+  }
   return cur && { into: { cur: cur.cur, soft: joined || word.w === 'in' }, end: cur.end }
+}
+/** Reads 22/12/2026, 22-12-2026, 2026-12-22. `day` is null for one that doesn't exist. `typed`: in a sum, where "/" also divides. */
+function dateAt(s: string, at: number, now: number, names: Names, typed = false): { day: number | null; end: number } | null {
+  const of = (d: string, m: string, y: string, length: number) => ({ day: dayNumber(Number(y), Number(m), Number(d)), end: at + length })
+  let m = exec(DATE, s, at) ?? exec(/(?<![\d.])(\d{1,2})-(\d{1,2})-(\d{4})(?![\d-])/y, s, at)
+  if (m) return of(m[1], m[2], m[3], m[0].length)
+  if ((m = exec(/(?<![\d.])((?:19|20)\d\d)[-/](\d{1,2})[-/](\d{1,2})(?!\d)/y, s, at))) return of(m[3], m[2], m[1], m[0].length)
+  // the "/" key puts spaces around itself
+  if ((m = exec(/(?<![\d./]\s*)(\d{1,2}) *\/ *(\d{1,2}) *\/ *((?:19|20)\d\d)(?=\s*[-+]\s*[^\s])(?!\d)/y, s, at)) && dayNumber(Number(m[3]), Number(m[2]), Number(m[1])) !== null) return of(m[1], m[2], m[3], m[0].length)
+  if ((m = exec(/(?<![\d./])(\d{1,2})\/(\d{1,2})\/(\d\d)(?=\s*[-+]\s*\d*\s*(?:يوم|أيام|شهر|أشهر|شهور|أسبوع|أسابيع|سنة|سنين|سنوات|day|week|month|year))/y, s, at))) return of(m[1], m[2], '20' + m[3], m[0].length)
+  if (typed) return null
+  const word = wordAt(s, at, names), away = word && TODAY.get(word.w)
+  return word && away !== undefined ? { day: now + away!, end: word.end } : null
+}
+/** Half a year is 6 months, half a month 15 days; null when no whole number of anything fits. */
+function wholeParts(parts: Part[]): Part[] | null {
+  const out: Part[] = []
+  for (const { n, unit } of parts) {
+    const whole = n.trunc(), rest = n.sub(whole), [size, smaller] = unit === 'year' ? [12, 'month' as const] : unit === 'month' ? [30, 'day' as const] : unit === 'week' ? [7, 'day' as const] : [1, 'day' as const]
+    if (!whole.isZero()) out.push({ n: whole, unit })
+    if (!rest.isZero()) { const x = tidy(rest.mul(size)); if (!x.isInteger()) return null; out.push({ n: x, unit: smaller }) }
+  }
+  return out.length ? out : null
 }
 /** Reads "8:30", "5:15 pm" */
 function timeAt(s: string, at: number, names: Names): { value: Num; end: number } | null {
@@ -452,6 +515,7 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
   const ifs: boolean[] = [] // true for the brackets of if()
   let bar = false // inside |x|
   let i = from, gap = false, every: Part | null = null
+  const pay: Pay = { every: null, second: null, hourly: false, asked: false, left: false }
   const add = (t: Omit<Token, 'start' | 'end' | 'gap'>, end: number, kind: SpanKind) => {
     tokens.push({ ...t, start: i, end, gap })
     spans.push({ start: i, end, kind })
@@ -459,14 +523,48 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
     i = end
   }
   const text = (end: number) => { spans.push({ start: i, end, kind: 'text' }); gap = true; i = end }
+  /** The word behind a number, and "ونص" behind that: "3 كيلو ونص" */
+  const noun = (end: number) => {
+    const last = tokens.at(-1), half = last?.t === 'num' && !gap && !last.span && !last.frac ? andFraction(s, end, names) : null
+    text(end)
+    if (!half || MEASURES.has(wordAt(s, skip(s, half.end), names)?.w ?? '')) return
+    last!.value = last!.value!.add(half.by)
+    i = skip(s, i)
+    spans.push({ start: i, end: half.end, kind: 'num' }); i = half.end
+  }
+  /** Tokens that stand for a phrase; they all belong to the same stretch of text. */
+  const phrase = (list: Omit<Token, 'start' | 'end' | 'gap'>[], end: number) => {
+    for (const t of list) { tokens.push({ ...t, start: i, end, gap }); gap = false }
+    spans.push({ start: i, end, kind: 'op' })
+    i = end
+  }
+  const sym = (op: string) => ({ t: 'op' as const, op, said: true })
+  const setEvery = (p: Part) => { if (!every) every = pay.every = p; else if (p.unit !== every.unit) pay.second ??= p }
+  /** a plain number or a "$1" */
+  const item = (at: number): { token: Omit<Token, 'start' | 'end' | 'gap'>; end: number } | null => {
+    const ref = exec(REF, s, at)
+    if (ref) return { token: { t: 'ref', line: Number(ref[1]) - 1 }, end: at + ref[0].length }
+    const date = dateAt(s, at, now, names)
+    if (date) return { token: { t: 'date', value: new D(date.day ?? NaN) }, end: date.end }
+    const m = exec(NUM_GROUPED, s, at) ?? exec(NUM, s, at)
+    if (!m) return null
+    const scale = scaleAt(s, at + m[0].length, names)
+    return { token: { t: 'num', value: number(m[0]).mul(scale?.by ?? 1) }, end: scale?.end ?? at + m[0].length }
+  }
 
   while (i < s.length) {
     let m: RegExpExecArray | null
     if ((m = exec(SPACE, s, i))) { i += m[0].length; continue }
-    if ((m = exec(DATE, s, i))) {
-      const day = dayNumber(Number(m[3]), Number(m[2]), Number(m[1])), end = i + m[0].length
-      if (day === null) text(end); else add({ t: 'date', value: new D(day) }, end, 'num')
-      continue
+    const date = dateAt(s, i, now, names, true)
+    if (date) { add({ t: 'date', value: new D(date.day ?? NaN) }, date.end, 'num'); continue }
+    // "22/12/2026 + سنة وشهرين"
+    const sign = tokens.at(-1), base = tokens.at(-2)
+    if (base?.t === 'date' && !gap && (sign?.op === '+' || sign?.op === '-')) {
+      const span = spanAt(s, i, names), days = span && wholeParts(span.parts)
+      if (days && (days.length > 1 || !days[0].n.eq(span.value ?? days[0].n))) {
+        const list = days.flatMap(({ n, unit }, k) => [...(k ? [{ t: 'op' as const, op: sign.op }] : []), { t: 'num' as const, value: n, unit }])
+        phrase(list, span.end); spans.at(-1)!.kind = 'num'; continue
+      }
     }
     const time = timeAt(s, i, names)
     if (time) {
@@ -480,9 +578,18 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
       } else add({ t: 'time', value: time.value }, time.end, 'num')
       continue
     }
+    // "9 am"
+    if ((m = exec(/(\d{1,2})\s*(am|pm)(?![\p{L}\d])/iuy, s, i)) && Number(m[1]) >= 1 && Number(m[1]) <= 12) {
+      const seconds = new D((Number(m[1]) % 12 + (/p/i.test(m[2]) ? 12 : 0)) * 3600)
+      const last = tokens.at(-1), start = tokens.at(-2)
+      add({ t: 'time', value: seconds }, i + m[0].length, 'num')
+      if (last?.op === 'till' && start?.t === 'time') { tokens.splice(-2); start.value = seconds.sub(start.value!).add(86400).mod(86400); start.end = i }
+      continue
+    }
     if (tokens.at(-1)?.op === 'till') { tokens.pop(); spans.at(-1)!.kind = 'text'; gap = true }
     const clock = clockAt(s, i, names)
     if (clock) { add({ t: 'time', value: clock.value }, clock.end, 'num'); continue }
+    if ((m = exec(/0[xb][\p{L}\p{N}]+/iuy, s, i)) && !exec(DIGITAL, s, i)) { add({ t: 'op', op: 'bad' }, i + m[0].length, 'op'); continue }
     if ((m = exec(DIGITAL, s, i))) { add({ t: 'num', value: new D(BigInt(m[0]).toString()), digital: true }, i + m[0].length, 'num'); continue }
     if ((m = exec(SCIENTIFIC, s, i))) { add({ t: 'num', value: new D(m[0]) }, i + m[0].length, 'num'); continue }
     const before = tokens.at(-1), touching = !!before && !gap && before.end === i && (isValue(before) || before.op === ')')
@@ -520,7 +627,7 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
         if (rest) { value = value.add(rest.value); end = rest.end; size = 1 }
       }
       const part = andFraction(s, end, names)
-      if (part) { value = value.add(part.by.mul(size)); end = part.end }
+      if (part && !MEASURES.has(wordAt(s, skip(s, part.end), names)?.w ?? '') || (part && size === 1)) { value = value.add(part!.by.mul(size)); end = part!.end }
       add({ t: 'num', value }, end, 'num')
       continue
     }
@@ -542,19 +649,94 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
         const to = intoAt(s, i, names)
         if (to) { add({ t: 'op', op: 'to', into: to.into }, to.end, 'op'); continue }
       }
-      const money = !!last && !gap && !last.unit && !last.clock && !last.cur && (last.t === 'num' || last.t === 'ref' || last.t === 'name' || last.op === ')') && currencyAt(s, i, names)
-      if (money) { last!.cur = money.cur; text(money.end); continue }
+      const money = !!last && !gap && !last.unit && !last.clock && !last.cur && (last.t === 'num' || last.t === 'ref' || last.t === 'name' || last.op === ')') && countedAt(s, i, names)
+      if (money && !(money.cur === 'USC' && tokens.at(-2)?.said && tokens.at(-2)?.op === '+')) { last!.cur = money.cur; last!.shy = false; noun(money.end); continue }
       if (TILL.has(bare) && last?.t === 'time' && !gap) { add({ t: 'op', op: 'till' }, end, 'op'); continue }
       const clock = CLOCK.get(bare)
-      if (clock && last && !gap && !last.unit && !last.clock && !/^\s*\(/.test(s.slice(end)) && (last.t === 'num' || last.t === 'ref' || last.t === 'name')) { last.clock = clock; last.end = end; text(end); continue }
+      if (clock && last && !gap && !last.unit && !last.clock && !/^\s*\(/.test(s.slice(end)) && (last.t === 'num' || last.t === 'ref' || last.t === 'name')) { last.clock = clock; last.end = end; last.shy = false; noun(end); continue }
+      // ---- everyday phrases ----
+      const here = s.slice(i), rest = s.slice(end), value = !!last && (isValue(last) || last.op === ')' || last.op === '%'), direct = value && !gap
+      const digits = /^\s*[\d$(]/.test(rest)
+      if (HOW_MUCH.has(bare)) {
+        pay.asked = true
+        // "100 دولار كم ليرة"
+        const to = last?.cur && !isMeasure(last.cur) ? currencyAt(s, skip(s, end), names) : null
+        if (to) { add({ t: 'op', op: 'to', into: { cur: to.cur } }, to.end, 'op'); continue }
+      }
+      if (LEFT_OVER.has(bare) && (pay.asked || /^\s*[?؟]?\s*$/.test(rest))) pay.left = true
+      if (bare === 'بالساعه' || bare === 'للساعه' || bare === 'hourly') { pay.hourly = true; text(end); continue }
+      if (DURING.has(bare)) {
+        const from = skip(s, end), long = clockAt(s, from, names), n = long ? null : exec(NUM, s, from) ?? null, said = n || long ? null : numberAt(s, from, names)
+        const unit = long ? null : wordAt(s, skip(s, n ? from + n[0].length : said ? said.end : from), names), size = unit && (CLOCK.get(unit.w) ?? (n ? undefined : CLOCK_PAIRS.get(unit.w)))
+        const seconds = long ? long.value : size ? (n ? number(n[0]) : new D(said ? said.value : CLOCK.has(unit!.w) ? 1 : 2)).mul(size) : null
+        if (seconds && pay.hourly) { add({ t: 'num', value: tidy(seconds.div(3600)), said: true, hours: tidy(seconds.div(3600)) }, long?.end ?? unit!.end, 'num'); continue }
+      }
+      const list = LISTS.get(bare)
+      if (list && (!last || last.op) && /^\s*[\d$]/.test(rest)) {
+        const items: Omit<Token, 'start' | 'end' | 'gap'>[] = []
+        let at = skip(s, end), stop = end
+        for (let x; (x = item(at));) { items.push(x.token); stop = x.end; at = stop + /^\s*(?:و|and|,)?\s*/.exec(s.slice(stop))![0].length }
+        if (items.length > 1) { phrase([{ t: 'fn', fn: list }, sym('('), ...items.flatMap((x, k) => k ? [sym(','), x] : [x]), sym(')')], stop); continue }
+      }
+      // "الفرق بين 500 و 350", "كم يوم بين 1/1/2026 و 22/12/2026"
+      const between = /^(?:ال)?فرق\s+بين\s+/.exec(here) ?? /^(?:يوم|يوما|أيام)\s+بين\s+/.exec(here)
+      if (between) {
+        const a = item(i + between[0].length), b = a && item(a.end + (/^\s*و\s*/.exec(s.slice(a.end))?.[0].length ?? 0))
+        if (b && a.token.t === b.token.t && a.token.t === 'date') { const [x, y] = a.token.value!.gt(b.token.value!) ? [a, b] : [b, a]; phrase([x.token, sym('-'), y.token], b.end); continue }
+        if (b && a.token.t !== 'date' && b.token.t !== 'date') { phrase([{ t: 'fn', fn: 'abs' }, sym('('), a.token, sym('-'), b.token, sym(')')], b.end); continue }
+      }
+      // "بعد 45 يوم من 22/12/2026"
+      if ((bare === 'بعد' || bare === 'قبل') && !last) {
+        const span = spanAt(s, end, names), of = span && wordAt(s, skip(s, span.end), names), date = of && OF.has(of.w) ? dateAt(s, skip(s, of.end), now, names) : null, parts = span && wholeParts(span.parts)
+        if (date && parts) { phrase([{ t: 'date', value: new D(date.day ?? NaN) }, ...parts.flatMap(({ n, unit }) => [sym(bare === 'بعد' ? '+' : '-'), { t: 'num' as const, value: n, unit }])], date.end); continue }
+      }
+      const rooted = /^(?:ال)?جذر(?:\s+(?:ال)?(تربيعي|تكعيبي))?\s+(?:ل\S*\s+|ل(?=\d))?(?=[\d(])/.exec(here)
+      if (rooted) { add({ t: 'fn', fn: rooted[1] === 'تكعيبي' ? 'cbrt' : 'sqrt', bare: true }, i + rooted[0].length, 'fn'); continue }
+      if (!value && digits && bare === 'ضعف') { phrase([{ t: 'num', value: new D(2), said: true }, sym('*')], end); continue }
+      if (!value && digits && (bare === 'سالب' || bare === 'ناقص' || bare === 'minus')) { add({ t: 'op', op: '-' }, end, 'op'); continue }
+      if (!last && !gap && (bare === 'مربع' || bare === 'مكعب')) {
+        const x = item(skip(s, end))
+        if (x) { phrase([x.token, sym('^'), { t: 'num', value: new D(bare === 'مربع' ? 2 : 3) }], x.end); continue }
+      }
+      if (direct && (bare === 'تربيع' || bare === 'تكعيب')) { phrase([sym('^'), { t: 'num', value: new D(bare === 'تربيع' ? 2 : 3) }], end); continue }
+      if (!last && (bare === 'اطرح' || bare === 'اضرب')) {
+        const a = item(skip(s, end)), link = a && wordAt(s, skip(s, a.end), names), b = link && (bare === 'اطرح' ? OF.has(link.w) : link.w === 'في' || link.w === 'ب') ? item(skip(s, link.end)) : null
+        if (a && b) { phrase(bare === 'اطرح' ? [b.token, sym('-'), a.token] : [a.token, sym('*'), b.token], b.end); continue }
+      }
+      if (bare === 'نسبه') {
+        const a = item(skip(s, end)), of = a && wordAt(s, skip(s, a.end), names), b = of && OF.has(of.w) ? item(skip(s, of.end)) : null
+        if (a && b) { phrase([a.token, sym('pct'), b.token], b.end); continue }
+      }
+      const share = direct && /^as\s*%\s*of\s+/i.exec(here)
+      if (share) { add({ t: 'op', op: 'pct' }, i + share[0].length, 'op'); continue }
+      // "50 بعد خصم 20%", "50 مع ضريبة 11%"
+      const change = value && /^(?:(?:بعد|مع|وبعد|ومع|with|plus|less)\s+)?(?:ال)?(?:(خصم|حسم|تخفيض|تنزيل|discount)|ضريبة|زيادة|خدمة|عمولة|ربح|tax|tip)\s+(?=\d+(?:\.\d+)?\s*%)/iu.exec(here)
+      if (change && !/(?:^|\s)(?:بدون|بلا|دون|قبل|without|before)\s*$/.test(s.slice(0, i)) && !/^(?:قبل|بدون|بلا)/.test(here)) { add({ t: 'op', op: change[1] ? '-' : '+' }, i + change[0].length, 'op'); continue }
+      // 11% or 11? 50% or 50? Better no answer than a wrong one
+      if (!value && /^(?:خصم|حسم|ضريبة|عمولة|فائدة)\s+[\d.,]+\s+(?:على|من)\s+[\d$]/.test(here)) { add({ t: 'op', op: 'bad' }, end, 'op'); continue }
+      if (direct && /^\s*\d/.test(rest) && (bare === 'الا' || (bare === 'بين' && !/^\s*[\d.,]+\s*و/.test(rest)))) { add({ t: 'op', op: bare === 'بين' ? '/' : '-', said: true }, end, 'op'); continue }
+      // "8:30 إلى 17:15 ناقص ساعة", "ساعتين + 15 دقيقة", "نص ساعة"
+      const quarter = fractionAt(s, i, names), hour = quarter ? wordAt(s, skip(s, quarter.end), names) : { w: bare, end }
+      const long = hour && (CLOCK.get(hour.w) ?? (quarter ? undefined : CLOCK_PAIRS.get(hour.w)))
+      if (long && !/^[a-z]/.test(hour.w)) {
+        const before = last && !gap && (last.op === '+' || last.op === '-') && tokens.at(-2), after = /^\s*(?:[-+]|زائد|ناقص)\s*/.exec(s.slice(hour.end))
+        const near = after && hour.end + after[0].length, ahead = near && (timeAt(s, near, names) ?? clockAt(s, near, names) ?? (() => { const n = exec(NUM, s, near), w = wordAt(s, skip(s, n ? near + n[0].length : near), names); return w && (CLOCK.has(w.w) || (!n && CLOCK_PAIRS.has(w.w))) })())
+        if ((before && (before.t === 'time' || before.clock || before.op === ')')) || (!value && (ahead || (CLOCK_PAIRS.has(hour.w) && /^\s*[*/]\s*[\d$]/.test(s.slice(hour.end)))))) {
+          add({ t: 'num', value: quarter ? new D(quarter.f[0]).div(quarter.f[1]) : new D(CLOCK.has(hour.w) ? 1 : 2), clock: long }, hour.end, 'num'); continue
+        }
+      }
+      const pair = MEASURE_PAIRS.get(bare)
+      if (pair) { add({ t: 'num', value: new D(2), said: true, shy: true, cur: pair }, end, 'num'); continue }
+      if (BARE.has(ALIASES[w] ?? w) && /^\s*[\d$π]/.test(rest)) { add({ t: 'fn', fn: ALIASES[w] ?? w, bare: true }, end, 'fn'); continue }
+      if (direct && (w === 'deg' || w === 'degrees' || bare === 'درجه') && (parens.at(-1) || tokens.at(-2)?.bare)) { add({ t: 'op', op: '°' }, end, 'op'); continue }
       // Euler's number, only as part of a sum: "e^2", "3 * e"
       if (m[0] === 'e' && !gap && (/^\s*[\^*/+\-)]/.test(s.slice(end)) || (last?.op && '+-*/^('.includes(last.op)))) { add({ t: 'name', value: E }, end, 'name'); continue }
       const next = wordAt(s, skip(s, end), names), arithmetic = !!last?.op && '+-*/^'.includes(last.op)
       // "كل شهر", "شهريا", "في الشهر"
       const often = EVERY.has(bare) ? spanAt(s, end, names) : null, adverb = PERIODS.get(bare)
       const within = bare === 'في' && next?.w.startsWith('ال') ? UNITS.get(next.w.slice(2)) : undefined
-      if (often && (bare !== 'a' || !often.value) && !often.parts[0].n.isZero()) { every ??= often.parts[0]; text(often.end); continue }
-      if (adverb || within) { every ??= { n: new D(1), unit: (adverb ?? within)! }; text(within ? next!.end : end); continue }
+      if (often && (bare !== 'a' || !often.value) && !often.parts[0].n.isZero()) { setEvery(often.parts[0]); text(often.end); continue }
+      if (adverb || within) { setEvery({ n: new D(1), unit: (adverb ?? within)! }); text(within ? next!.end : end); continue }
       // "على مدى سنتين", "لمدة 3 أشهر", "لسنتين"
       if (!arithmetic) {
         const soft = bare[0] === 'ل' && (PAIRS.has(bare.slice(1)) || UNITS.has(bare.slice(1)))
@@ -564,10 +746,10 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
       }
       if (PERCENT.has(bare) && last && !gap && isValue(last)) { add({ t: 'op', op: '%', said: true }, end, 'op'); continue }
       if (CENTS.has(bare) && last?.value && !gap && tokens.at(-2)?.said && tokens.at(-2)?.op === '+') { last.value = last.value.div(100); text(end); continue }
-      if (TODAY.has(bare)) { add({ t: 'date', value: new D(now), today: true }, end, 'num'); continue }
+      if (TODAY.has(bare) && (TODAY.get(bare) === 0 || last?.op || /^\s*[-+]/.test(rest) || /^\s*(?:زائد|ناقص)\s/.test(rest))) { add({ t: 'date', value: new D(now + TODAY.get(bare)!), today: true }, end, 'num'); continue }
       // "15% of 490"
       if ((OF.has(bare) || bare === ON) && last?.op === '%' && !gap) { add({ t: 'op', op: 'of' }, end, 'op'); continue }
-      if (unit && last && !gap && !last.unit && (last.t === 'num' || last.t === 'ref' || last.t === 'name')) { last.unit = unit; last.end = end; text(end); continue }
+      if (unit && last && !gap && !last.unit && (last.t === 'num' || last.t === 'ref' || last.t === 'name')) { last.unit = unit; last.end = end; last.shy = false; noun(end); continue }
       // "+ شهر", "+ شهرين"
       const one = unit ?? PAIRS.get(bare)
       if (one && !gap && (last?.op === '+' || last?.op === '-') && tokens.at(-2)?.t === 'date') { add({ t: 'num', value: new D(unit ? 1 : 2), unit: one }, end, 'num'); continue }
@@ -581,9 +763,11 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
       if (/^ب\u0640*\d/.test(s.slice(i))) { text(i + /^ب\u0640*/.exec(s.slice(i))![0].length); continue }
       const op = bare === ON ? '/' : OPERATORS.get(bare)
       if (op) { add({ t: 'op', op, said: true, near: bare === ON }, end, 'op'); continue }
-      const f = FRACTIONS.get(bare)
-      if (f) {
-        const of = next && OF.has(next.w) ? next.end : end
+      const part = fractionAt(s, i, names)
+      if (part) {
+        const { f } = part, word = wordAt(s, skip(s, part.end), names)
+        if (word && MEASURES.has(word.w) && /^\s*[-+*/]/.test(s.slice(word.end))) { add({ t: 'num', value: new D(f[0]).div(f[1]), said: true, cur: word.w }, word.end, 'num'); continue }
+        const of = word && OF.has(word.w) ? word.end : part.end
         add({ t: 'num', value: new D(f[0]).div(f[1]), said: true, frac: f.join('/') }, of, 'num'); continue
       }
       const said = numberAt(s, i, names)
@@ -600,13 +784,19 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
         add({ t: 'num', value, said: true, shy: said.shy && stop === said.end }, stop, 'num'); continue
       }
       // "50 قهوة و20 شاي"
+      // "خبز 5000 ولبنة 20000"
+      if (value && bare[0] === 'و' && /^و\p{L}[\p{L}\p{M}]+\s+[\d$]/u.test(here) && !andFraction(s, i, names) && !known) { add({ t: 'op', op: '+', said: true }, i + 1, 'op'); continue }
       if (bare[0] === 'و' && (/^و\s*[\d$]/.test(s.slice(i)) || numberAt(s, skip(s, i + 1), names))) { add({ t: 'op', op: '+', said: true }, i + 1, 'op'); continue }
-      text(end); continue
+      noun(end); continue
     }
     const c = s[i]
+    if (c === '∛') { add({ t: 'fn', fn: 'cbrt', bare: true }, i + 1, 'fn'); continue }
+    if (c === '*' && s[i + 1] === '*') { add({ t: 'op', op: '^' }, i + 2, 'op'); continue }
+    // "%10 من 200"
+    if (c === '%' && (m = exec(/%\s*(\d+(?:\.\d+)?)/y, s, i)) && !(before && !gap && (isValue(before) || before.op === ')'))) { phrase([{ t: 'num', value: new D(m[1]) }, { t: 'op', op: '%' }], i + m[0].length); continue }
     if (c === '√') { add({ t: 'fn', fn: 'sqrt' }, i + 1, 'fn'); continue }
     if (touching || (before && !gap && (isValue(before) || before.op === ')'))) {
-      const money = /[€£¥]/.test(c) && !before!.cur && currencyAt(s, i, names)
+      const money = /[€£¥$]/.test(c) && !before!.cur && currencyAt(s, i, names)
       if (money) { before!.cur = money.cur; text(money.end); continue }
       if ((m = exec(BITS, s, i))) { add({ t: 'op', op: m[0] === '&' ? 'AND' : m[0], digital: true }, i + m[0].length, 'op'); continue }
     }
@@ -633,14 +823,25 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
   if (tokens.at(-1)?.op === 'till') { tokens.pop(); [...spans].reverse().find(x => x.kind === 'op')!.kind = 'text' }
   // Only the end of a sum can say what to convert it to
   const done = tokens.filter((t, k) => {
-    if (t.op !== 'to' || !tokens[k + 1] || tokens[k + 1].op === '=') return true
+    if (t.op !== 'to' || !tokens[k + 1] || tokens[k + 1].op === '=' || tokens[k + 1].op === ')') return true
+    // "100 دولار إلى ليرة + 10%": what is before it is converted first
+    if (tokens[k + 1].op && isSum(tokens[k + 1].op!)) return true
     spans.find(x => x.start === t.start)!.kind = 'text'
     tokens[k + 1].gap = true
     return false
   })
-  return settleWords(settleSaid(done, spans, every), spans)
+  for (let k = 0; k < done.length; k++) if (done[k].op === 'to' && done[k + 1]?.op && isSum(done[k + 1].op!)) {
+    let start = k, depth = 0
+    while (start > 0 && !(depth === 0 && (done[start - 1].op === '=' || done[start - 1].op === '(' || done[start - 1].op === ','))) { start--; depth += done[start].op === ')' ? 1 : done[start].op === '(' ? -1 : 0 }
+    const at = { start: done[k].start, end: done[k].start, gap: false }
+    done.splice(k + 1, 0, { t: 'op', op: ')', ...at }); done.splice(start, 0, { t: 'op', op: '(', ...at, start: done[start].start, end: done[start].start })
+    k += 2
+  }
+  return settleWords(settleSaid(done, spans, pay), spans)
 }
 
+interface Pay { every: Part | null; second: Part | null; hourly: boolean; /** "كم" */ asked: boolean; /** "كم باقي" */ left: boolean }
+const isSum = (op: string) => ['+', '-', '*', '/', '^', 'mod'].includes(op)
 const NO_NAMES = new Names()
 /**
  * "كيلو الخس ب2000، نصف كيلو بقديش؟" is 2000 × 0.5. Needs the question word, one price and two amounts of the same thing;
@@ -649,31 +850,49 @@ const NO_NAMES = new Names()
 function priceQuestion(s: string, from: number): { tokens: Token[]; spans: Span[] } | null {
   interface Amount { n: Num; of: string; size: number; at: number }
   const amounts: Amount[] = [], spans: Span[] = []
-  let price: { v: Num; at: number } | null = null, asked = false, i = from
+  let price: { v: Num; at: number; end: number; cur?: string } | null = null, asked = false, titled = false, i = from
+  let to: Token['into'], ask = -1
+  const loose: { at: number; end: number }[] = []
   const value = (at: number, cost = false): { v: Num; end: number } | null => {
     const m = exec(NUM_GROUPED, s, at) ?? exec(NUM, s, at), scale = m && scaleAt(s, at + m[0].length, NO_NAMES)
     let v: Num, end: number
     if (m) { v = number(m[0]).mul(scale?.by ?? 1); end = scale?.end ?? at + m[0].length } else {
-      const word = wordAt(s, at, NO_NAMES), f = word && FRACTIONS.get(word.w), said = f ? null : numberAt(s, at, NO_NAMES)
-      if (f) { v = new D(f[0]).div(f[1]); end = word!.end } else if (said) { v = new D(said.value); end = said.end } else return null
+      const part = fractionAt(s, at, NO_NAMES), said = part ? null : numberAt(s, at, NO_NAMES)
+      if (part) { v = new D(part.f[0]).div(part.f[1]); end = part.end } else if (said) { v = new D(said.value); end = said.end } else return null
     }
     const half = andFraction(s, end, NO_NAMES)
     // "ب 6 ونصف كيلو بقديش": the half is of the kilo, not of the price
     const more = cost && half && MEASURES.has(wordAt(s, skip(s, half.end), NO_NAMES)?.w ?? '') ? null : half
-    return more ? { v: v.add(more.by), end: more.end } : { v, end }
+    const size = scale?.by ?? (m ? 1 : [1e9, 1e6, 1e3].find(x => v.gte(x) && v.mod(x).isZero()) ?? 1)
+    return more ? { v: v.add(more.by.mul(size)), end: more.end } : { v, end }
   }
   const bare = (w: string) => w.startsWith('ال') ? w.slice(2) : w
+  /** "كيلو و200 غرام" is one amount */
+  const rest = () => {
+    for (;;) {
+      const from = skip(s, i), n = s[from] === 'و' ? value(skip(s, from + 1)) : null, what = n && wordAt(s, skip(s, n.end), NO_NAMES), known = what && MEASURES.get(bare(what.w)), last = amounts.at(-1)!
+      if (!known || known[0] !== last.of || known[1] >= last.size) return
+      spans.push({ start: skip(s, from + 1), end: n!.end, kind: 'num' })
+      last.n = last.n.add(n!.v.mul(known[1]).div(last.size)); i = what!.end
+    }
+  }
   while (i < s.length) {
     const word = wordAt(s, i, NO_NAMES), start = i
-    if (word && HOW_MUCH.has(word.w)) { asked = true; i = word.end; continue }
-    const by = exec(/(?:بسعر\s+|ب\u0640*\s*(?=\d)|ب(?=[\p{L}]))/uy, s, i), cost = by && value(i + by[0].length, true)
+    if (word && HOW_MUCH.has(word.w)) { asked = true; ask = i; i = word.end; continue }
+    if (word && (word.w === 'سعر' || word.w === 'ثمن')) { titled = true; i = word.end; continue }
+    const other = asked && word?.w.startsWith('بال') ? intoAt(s, i, NO_NAMES) : null
+    if (other) { to = other.into; i = other.end; continue }
+    const by: string[] | null = exec(/(?:بسعر\s+|ب\u0640*\s*(?=\d)|ب\s*(?=[\p{L}]))/uy, s, i) ?? (titled && !price && amounts.length === 1 ? [''] : null)
+    let cost: { v: Num; end: number } | null = by && value(i + by[0].length, true)
+    // "سعر 3 كيلو 10": the 3 is not the price
+    if (cost && !by![0] && MEASURES.has(wordAt(s, skip(s, cost.end), NO_NAMES)?.w ?? '')) cost = null
     if (cost) {
       if (price) return null
-      price = { v: cost.v, at: start }
+      price = { v: cost.v, at: start, end: cost.end }
       spans.push({ start: i + by![0].length, end: cost.end, kind: 'num' })
       i = cost.end
       const cur = currencyAt(s, skip(s, i), NO_NAMES)
-      if (cur) i = cur.end
+      if (cur) { i = price.end = cur.end; price.cur = cur.cur }
       continue
     }
     if (s[i] === 'و' && value(skip(s, i + 1))) { i++; continue }
@@ -685,27 +904,59 @@ function priceQuestion(s: string, from: number): { tokens: Token[]; spans: Span[
       const half = andFraction(s, what.end, NO_NAMES)
       amounts.push({ n: n.v.add(half?.by ?? 0), of: known?.[0] ?? bare(what.w), size: known?.[1] ?? 1, at: start })
       i = half?.end ?? what.end
+      rest()
       continue
     }
-    const known = word && MEASURES.get(bare(word.w))
+    const pair = word && MEASURE_PAIRS.get(word.w), known = word && MEASURES.get(pair ?? bare(word.w))
     if (known) {
       const half = andFraction(s, word.end, NO_NAMES)
-      amounts.push({ n: new D(1).add(half?.by ?? 0), of: known[0], size: known[1], at: start })
+      amounts.push({ n: new D(pair ? 2 : 1).add(half?.by ?? 0), of: known[0], size: known[1], at: start })
       i = half?.end ?? word.end
-    } else if (word) i = word.end
+      rest()
+    } else if (word) { loose.push({ at: i, end: word.end }); i = word.end }
     else if (/[\s,.؟?!]/.test(s[i])) i++
     else return null
   }
+  // "دزينة البيض ب 3 بيضة بقديش": the one egg has no number
+  if (asked && price && amounts.length === 1 && amounts[0].of === 'one') {
+    const first = amounts[0].at < price.at, noun = loose.filter(x => first ? x.at >= price!.end && skip(s, x.end) === ask : skip(s, x.end) === price!.at).at(-1)
+    if (noun) amounts.push({ n: new D(1), of: 'one', size: 1, at: noun.at })
+  }
+  const dozen = amounts.find(a => a.of === 'one'), nouns = amounts.find(a => a !== dozen)
+  if (dozen?.size === 12 && nouns && ![...MEASURES.values()].some(([kind]) => kind === nouns.of)) nouns.of = 'one'
   if (!asked || !price || amounts.length !== 2 || amounts[0].of !== amounts[1].of) return null
   // the price belongs to the amount right before it
   const sold = amounts.filter(a => a.at < price.at).at(-1), wanted = amounts.find(a => a !== sold)
   if (!sold || sold.n.isZero()) return null
   const op = (op: string): Token => ({ t: 'op', op, start: from, end: from, gap: false, said: true }), num = (value: Num): Token => ({ t: 'num', value, start: from, end: from, gap: false, said: true })
-  return { tokens: [num(price.v), ...(sold.n.eq(1) ? [] : [op('/'), num(sold.n)]), op('*'), num(wanted!.n.mul(wanted!.size).div(sold.size))], spans }
+  return { tokens: [{ ...num(price.v), cur: price.cur }, ...(sold.n.eq(1) ? [] : [op('/'), num(sold.n)]), op('*'), num(wanted!.n.mul(wanted!.size).div(sold.size)), ...(to ? [{ ...op('to'), into: to }] : [])], spans }
 }
 
 /** Decides which of the words in a line are part of the sum; the others become text. */
-function settleSaid(tokens: Token[], spans: Span[], every: Part | null): Token[] {
+function settleSaid(tokens: Token[], spans: Span[], pay: Pay): Token[] {
+  const { every } = pay, bad = (): Token[] => [...tokens, { t: 'op', op: 'bad', start: 0, end: 0, gap: false }]
+  if (every && !tokens.some(t => t.span)) {
+    // "25 باليوم 22 يوم"
+    const long = tokens.filter(t => t.unit && t.t === 'num'), rest = tokens.filter(t => isValue(t) && !t.unit)
+    if (long.length === 1 && rest.length && !tokens.some(t => t.op && !t.said)) { long[0].span = { parts: [{ n: long[0].value!, unit: long[0].unit! }], value: long[0].value!, soft: false }; long[0].said = true }
+    // "1200 بالسنة كم بالشهر"
+    else if (pay.second && pay.asked && tokens.length === 1) {
+      const [a, b] = PER[every.unit][pay.second.unit], at = { start: tokens[0].end, end: tokens[0].end, gap: false, said: true }
+      return [...tokens, { t: 'op', op: '*', ...at }, { t: 'num', value: tidy(new D(a).div(b).div(every.n).mul(pay.second.n)), ...at }]
+    }
+  }
+  if (tokens.some(t => t.span) && tokens.some(t => isValue(t) && !t.span) && (pay.hourly || (pay.second && every) || (every && tokens.filter(t => t.span).length > 1))) return bad()
+  const worked = tokens.find(t => t.hours) ?? (pay.hourly && tokens.length === 2 && tokens[1].t === 'num' && tokens[1].clock ? tokens[1] : undefined)
+  if (worked) {
+    const rest = tokens.filter(t => t !== worked), at = { start: worked.start, end: worked.end, gap: false, said: true }
+    if (pay.hourly && rest.some(isValue)) return [{ t: 'op', op: '(', ...at, said: false }, ...rest, { t: 'op', op: ')', ...at, said: false }, { t: 'op', op: '*', ...at }, { t: 'num', value: worked.hours ?? tidy(worked.value!.mul(worked.clock!).div(3600)), ...at }]
+    tokens = tokens.filter(t => t !== worked)
+  }
+  // "معي 100 دفعت 30 كم باقي"
+  if (pay.left && tokens.filter(isValue).length > 1 && tokens.every(t => isValue(t) || (t.op === '+' && t.said))) {
+    const [first, ...others] = tokens.filter(isValue), at = { start: first.end, end: first.end, gap: false, said: true }
+    return [first, ...others.flatMap((t): Token[] => [{ t: 'op', op: '-', ...at }, { ...t, gap: false }])]
+  }
   if (!tokens.some(t => t.said)) return tokens
   const keep = (test: (t: Token, prev: Token | undefined, next: Token | undefined, i: number) => boolean) => {
     const out: Token[] = []
@@ -736,12 +987,14 @@ function settleSaid(tokens: Token[], spans: Span[], every: Part | null): Token[]
 
   const ends = (t?: Token) => !!t && (isValue(t) || t.op === ')' || t.op === '%' || t.op === '!')
   const operators = () => keep((t, prev, next) => !t.said || !t.op || t.op === '%' || (ends(prev) && !prev!.frac && !!next && (isValue(next) || next.op === '(' || (!!next.op && !!next.said)) && !(t.near && next.gap)))
+  // "100 زائد نص": here the half is a number of its own
+  tokens.forEach((t, i) => { const prev = tokens[i - 1], next = tokens[i + 1]; if (t.frac && !t.gap && prev?.op && isSum(prev.op) && isValueEnd(tokens[i - 2]) && (!next || (next.op && next.op !== '('))) t.frac = undefined })
   const fractions = () => keep((t, _, next) => !t.frac || (!!next && !next.gap && (isValue(next) || next.op === '(') && !next.frac))
   operators()
   fractions()
   const joined = (t: Token, i: number) => {
     const prev = tokens[i - 1], next = tokens[i + 1]
-    return (!!prev && !t.gap && (prev.frac || (!!prev.op && prev.op !== '='))) || (!!next?.op && next.op !== '=' && (next.said || !next.gap)) || (!!prev?.op && !!prev.said)
+    return (!!prev && !t.gap && (prev.frac || (!!prev.op && prev.op !== '='))) || (!!next?.op && next.op !== '=' && (next.said || !next.gap || (!t.shy && (isSum(next.op) || next.op === 'to')))) || (!!prev?.op && !!prev.said)
   }
   const written = tokens.some(t => isValue(t) && !t.said && t.t !== 'date')
   const loose = tokens.filter((t, i) => t.said && t.t === 'num' && !t.frac && !joined(t, i))
@@ -785,8 +1038,18 @@ function settleWords(tokens: Token[], spans: Span[]): { tokens: Token[]; spans: 
 }
 
 const COMPARISONS: Record<string, string> = { '<': '<', '>': '>', '<=': '<=', '>=': '>=', '≤': '<=', '≥': '>=', '=': '==', '==': '==', '!=': '!=', '<>': '!=', '≠': '!=' }
-const HANGING = ['+', '-', '*', '/', '^', 'mod', ',', '<', '>', '<=', '>=', '==', '!=', 'AND', 'OR', 'XOR', 'NOT', '<<', '>>']
+const HANGING = ['+', '-', '*', '/', '^', 'mod', ',', '<', '>', '<=', '>=', '==', '!=', 'AND', 'OR', 'XOR', 'NOT', '<<', '>>', 'pct']
 const CODE = new Set('USD LBP EUR SAR AED EGP JOD KWD QAR BHD OMR IQD TRY GBP CAD AUD CHF SEK NOK DKK JPY CNY INR RUB BRL MAD DZD TND LYD SDG YER IRR'.split(' '))
+const isMeasure = (cur: string) => MEASURES.has(cur) || cur[0] === '°' || cur === 'شهر'
+const isMoney = (cur: string) => /^[A-Z]{3}$/.test(cur)
+/** Different, but one can be turned into the other */
+const areForeign = (a: string, b: string) => {
+  if (a === b) return false
+  if (isMoney(a) && isMoney(b)) return true
+  const x = MEASURES.get(a), y = MEASURES.get(b)
+  return !!x && !!y && x[0] === y[0] && x[1] !== y[1]
+}
+const isValueEnd = (t?: Token) => !!t && (isValue(t) || t.op === ')' || t.op === '%')
 const isValue = (t: Token) => t.t !== 'op'
 
 /** What is left to evaluate once "=" and half-typed endings are dropped. */
@@ -814,7 +1077,7 @@ function trimTokens(tokens: Token[]): Token[] {
 interface Env {
   lookup(line: number): Val
   /** counted values of lines from..to; times if there is nothing else */
-  range(from: number, to: number): { all: Num[]; time: boolean }
+  range(from: number, to: number): { all: Num[]; time: boolean; cur?: string | null; mixed?: boolean }
   ans(): Val
   angle: Angle
   rates: Rates
@@ -881,18 +1144,33 @@ function evaluate(tokens: Token[], env: Env): Val {
   const seconds = (x: Val): Num => { if (x.time) return x.v; if (!x.clock) throw new CalcError('syntax'); return x.v.mul(x.clock) }
   const exchange = (v: Num, from: string, to: string): Num => {
     if (from === to) return v
-    if (!rates[from] || !rates[to]) throw new CalcError('math')
+    if (from[0] === '°' && to[0] === '°') return tidy(to === '°F' ? v.mul(9).div(5).add(32) : v.sub(32).mul(5).div(9))
+    const a = MEASURES.get(from), b = MEASURES.get(to)
+    if (a && b && a[0] === b[0]) return tidy(v.mul(a[1]).div(b[1]))
+    if (a || b || from[0] === '°' || to[0] === '°') throw new CalcError('syntax')
+    if (from === 'USC') return tidy(exchange(v.div(100), 'USD', to))
+    if (!rates[from] || !rates[to]) throw new CalcError('rate')
     return tidy(v.mul(rates[to]).div(rates[from]))
   }
-  const foreign = (a: Val, b: Val) => !!a.cur && !!b.cur && !a.weak && !b.weak && a.cur !== b.cur
+  const foreign = (a: Val, b: Val) => !!a.cur && !!b.cur && !a.weak && !b.weak && areForeign(a.cur, b.cur)
   const product = (a: Val, b: Val): Val => {
     if (a.date || b.date || (a.time && b.time)) throw new CalcError('syntax')
     return { v: tidy(a.v.mul(b.v)), time: a.time || b.time, unit: a.unit ?? b.unit, clock: a.clock ?? b.clock, ...(a.cur && b.cur && a.cur !== b.cur ? {} : { cur: a.cur ?? b.cur, weak: true }) }
   }
   /** Brings two values that are compared or added to the same measure. */
-  const sameKind = (a: Val, b: Val): { a: Num; b: Num; time: boolean } => {
+  const sameKind = (a: Val, b: Val): { a: Num; b: Num; time: boolean; unit?: Unit } => {
+    // 50 cents and a dollar are 1.5 dollars
+    if (foreign(a, b) && a.cur === 'USC') { a.v = exchange(number(a), 'USC', b.cur!); a.cur = b.cur; return { a: a.v, b: number(b), time: false } }
     if (foreign(a, b)) return { a: number(a), b: exchange(number(b), b.cur!, a.cur!), time: false }
     if (a.date && b.date) return { a: a.v, b: b.v, time: false }
+    if (a.unit && b.unit && a.unit !== b.unit) {
+      const size: Record<Unit, [string, number]> = { day: ['d', 1], week: ['d', 7], month: ['m', 1], year: ['m', 12] }, x = size[a.unit], y = size[b.unit]
+      if (x[0] !== y[0]) throw new CalcError('syntax')
+      return { a: number(a).mul(x[1]), b: number(b).mul(y[1]), time: false, unit: x[0] === 'd' ? 'day' : 'month' }
+    }
+    // "2 يوم + 3 ساعات"
+    const inHours = (x: Val, y: Val) => { if ((x.unit === 'day' || x.unit === 'week') && !x.time && (y.time || y.clock)) { x.clock = x.unit === 'day' ? 86400 : 604800; x.unit = undefined } }
+    inHours(a, b); inHours(b, a)
     const time = !!(a.time || b.time || (a.clock && b.clock && a.clock !== b.clock))
     return time ? { a: seconds(a), b: seconds(b), time } : { a: number(a), b: number(b), time }
   }
@@ -926,20 +1204,23 @@ function evaluate(tokens: Token[], env: Env): Val {
         left = { v: shiftDate(date.v, by.v.mul(sign), by.unit), date: true }
       } else {
         // 200 + 10% = 220
-        const x = r.pct ? { a: left.v, b: left.v.mul(r.v), time: !!left.time } : sameKind(left, r)
+        const other = !r.pct && foreign(left, r), x = r.pct ? { a: left.v, b: left.v.mul(r.v), time: !!left.time, unit: undefined } : sameKind(left, r)
+        if (x.unit) { const v = tidy(sign > 0 ? x.a.add(x.b) : x.a.sub(x.b)); left = x.unit === 'day' ? { v, days: true, unit: 'day' } : { v, cur: 'شهر', shown: true, unit: 'month' }; continue }
         left = { v: tidy(sign > 0 ? x.a.add(x.b) : x.a.sub(x.b)), days: left.days || r.days, time: x.time, clock: x.time ? undefined : r.pct || left.clock === r.clock ? left.clock : undefined,
-          ...(left.cur && r.cur && left.cur !== r.cur && !foreign(left, r) ? {} : { cur: left.cur ?? r.cur, weak: left.weak || r.weak, shown: left.shown || r.shown || foreign(left, r) }) }
+          unit: left.unit === r.unit ? left.unit : undefined,
+          ...(left.cur && r.cur && left.cur !== r.cur && !other ? {} : { cur: left.cur ?? r.cur, weak: left.weak || r.weak, shown: left.shown || r.shown || other }) }
       }
     }
   }
   function mul(): Val {
     let left = implicit()
     for (;;) {
-      const op = eat('*') || eat('of') ? '*' : eat('/') ? '/' : eat('mod') ? 'mod' : ''
+      const op = eat('*') || eat('of') ? '*' : eat('/') ? '/' : eat('mod') ? 'mod' : eat('pct') ? 'pct' : ''
       if (!op) return left
       const r = implicit()
       if (op === '*') { left = product(left, r); continue }
       if (r.v.isZero()) throw new CalcError('math')
+      if (op === 'pct') { left = { v: tidy(number(left).div(number(r)).mul(100)) }; continue }
       // 2:30 / 0:30 = 5, but 2:30 / 2 = 1:15
       const both = left.time && (r.time || !!r.clock), a = both ? left.v : left.time ? left.v : number(left), b = both ? seconds(r) : number(r)
       if (left.time && !both && op === 'mod') throw new CalcError('syntax')
@@ -983,6 +1264,7 @@ function evaluate(tokens: Token[], env: Env): Val {
     if (t.t === 'ans') return ans()
     if (t.t === 'fn') {
       // √16 works without brackets
+      if (t.bare && peek() !== '(') return { v: FUNCTIONS[t.fn!]([number(power())], angle) }
       if (peek() !== '(' && t.end - t.start === 1) return { v: FUNCTIONS.sqrt([number(primary())], angle) }
       if (!eat('(')) throw new CalcError('syntax')
       if (t.fn === 'if') return choice()
@@ -990,9 +1272,10 @@ function evaluate(tokens: Token[], env: Env): Val {
       const [x, sep, y, close] = tokens.slice(p, p + 4)
       if (RANGED.includes(t.fn!) && x?.t === 'ref' && sep?.op === ',' && y?.t === 'ref' && (!close || close.op === ')')) {
         p += 4
-        const { all, time } = range(Math.min(x.line!, y.line!), Math.max(x.line!, y.line!))
+        const { all, time, cur, mixed } = range(Math.min(x.line!, y.line!), Math.max(x.line!, y.line!))
+        if (mixed) throw new CalcError('mixed')
         if (time && !TIMED.includes(t.fn!)) throw new CalcError('syntax')
-        return { v: t.fn === 'sum' ? all.reduce((a, b) => a.add(b), new D(0)) : FUNCTIONS[t.fn!](all, angle), time }
+        return { v: t.fn === 'sum' ? all.reduce((a, b) => a.add(b), new D(0)) : FUNCTIONS[t.fn!](all, angle), time, ...(cur ? { cur, shown: true } : {}) }
       }
       const args: Val[] = []
       do args.push(add()); while (eat(','))
@@ -1013,7 +1296,7 @@ function evaluate(tokens: Token[], env: Env): Val {
       return { v: FUNCTIONS[t.fn!](args.map(time ? seconds : number), angle), time }
     }
     if (t.op === '(') {
-      const v = add()
+      const v = convert(add())
       if (!eat(')') && p < tokens.length) throw new CalcError('syntax')
       const cur = tokens[p - 1]?.cur
       return cur ? { ...v, cur, weak: false } : v
@@ -1048,17 +1331,28 @@ function evaluate(tokens: Token[], env: Env): Val {
 
   /** "$1 USD": the word says what the number is, unless the line it comes from knows better */
   function named(x: Val, t: Token): Val {
-    return { ...x, unit: t.unit, clock: t.clock, ...(t.cur && !(x.cur && x.shown) ? { cur: t.cur, weak: false } : {}) }
+    return { ...x, unit: t.unit, clock: t.clock, ...(t.cur && !(x.cur && x.shown) ? { cur: t.cur, weak: false } : {}), ...(t.t === 'ref' ? { pct: undefined } : {}) }
   }
 
-  let v = add()
-  const into = tokens[p]?.into
-  if (into) {
+  /** "to dollars", "to hex", behind what it converts */
+  function convert(v: Val): Val {
+    const into = tokens[p]?.into
+    if (!into) return v
     p++
-    if (into.base) { whole(v); v = { v: v.v, base: into.base } } else if (v.cur && !v.date && !v.time) v = { v: exchange(v.v, v.cur, into.cur!), cur: into.cur, shown: true }
-    else if (into.soft && !v.date && !v.time) v = { ...v, cur: into.cur }
-    else throw new CalcError('syntax')
+    if (into.base) { whole(v); return { v: v.v, base: into.base } }
+    if (v.date) throw new CalcError('syntax')
+    if (into.clock) return { v: tidy(seconds(v).div(into.clock)), clock: into.clock, cur: into.label, shown: true }
+    if (into.unit) {
+      const [a, b] = v.unit ? PER[into.unit][v.unit] : [0, 0]
+      if (!a) throw new CalcError('syntax')
+      return { v: tidy(number(v).mul(a).div(b)), unit: into.unit, cur: into.label, shown: true }
+    }
+    if (v.cur && !v.time) return { v: exchange(v.v, v.cur, into.cur!), cur: into.cur, shown: true }
+    if (into.soft && !v.time) return { ...v, cur: into.cur }
+    throw new CalcError('syntax')
   }
+
+  const v = convert(add())
   if (p < tokens.length) throw new CalcError('syntax')
   if (!v.v.isFinite()) throw new CalcError('math')
   return v
@@ -1243,7 +1537,7 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
   const state = new Uint8Array(lines.length) // 0 new, 1 running, 2 done
   /** a line that is only a date shows no result, but can be referred to */
   const dates: (Num | undefined)[] = []
-  const money: Pick<Val, 'cur' | 'weak' | 'shown'>[] = []
+  const money: Pick<Val, 'cur' | 'weak' | 'shown' | 'pct' | 'unit'>[] = []
   const lookup = (line: number): Val => {
     if (line < 0 || line >= rows.length) throw new CalcError('ref')
     if (state[line] === 1) throw new CalcError('cycle')
@@ -1259,7 +1553,14 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
   /** Plain numbers among these lines, or the times if there are no numbers. */
   const counted = (lines: number[]) => {
     const numbers = lines.filter(j => counts(j)), times = numbers.length ? [] : lines.filter(j => counts(j, true))
-    return { all: (times.length ? times : numbers).map(j => rows[j].value!), time: times.length > 0 }
+    // Dollars and liras are only added up after turning them into the currency of the first line
+    const named = numbers.map(j => money[j]?.cur && !money[j].weak && isMoney(money[j].cur!) ? money[j].cur! : ''), kinds = new Set(named.filter(Boolean))
+    if (kinds.size > 1) {
+      const to = named.find(Boolean)!, rate = (c: string) => c === 'USC' ? new D(rates.USD ?? 0).mul(100) : new D(rates[c] ?? 0)
+      if (named.includes('') || [...kinds].some(c => rate(c).isZero())) return { all: [], time: false, cur: null, mixed: true }
+      return { all: numbers.map((j, k) => tidy(rows[j].value!.mul(rate(to)).div(rate(named[k])))), time: false, cur: to, mixed: false }
+    }
+    return { all: (times.length ? times : numbers).map(j => rows[j].value!), time: times.length > 0, cur: null, mixed: false }
   }
   const add = (all: Num[]) => all.reduce((a, b) => a.add(b), new D(0))
   const range = (from: number, to: number) => {
@@ -1293,8 +1594,10 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
           run(j)
           above.push(j)
         }
-        const { all, time } = counted(above)
+        const { all, time, cur, mixed } = counted(above)
+        if (mixed) throw new CalcError('mixed')
         row.value = add(all)
+        if (cur) { row.currency = cur; money[i] = { cur, shown: true } }
         if (time) row.kind = 'time'
       } else if (equations[i]) {
         const { name, left, right, key } = equations[i]
@@ -1315,8 +1618,8 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         row.kind = 'roots'
       } else if (parsed[i].length) {
         const x = evaluate(parsed[i], { lookup, range, ans: ansFor(i), angle, rates, active, calls })
-        money[i] = { cur: x.cur, weak: x.weak, shown: x.shown }
-        if (x.shown) row.currency = x.cur ?? null
+        money[i] = { cur: x.cur, weak: x.weak, shown: x.shown, pct: x.pct }
+        if (x.shown) row.currency = x.cur?.replace(/^(دزين|اونص|علب|ربط|قنين|كرتون|تنك|حب|قطع)ه$/, '$1ة') ?? null
         row.base = x.base ?? null
         if (x.date && parsed[i].length === 1 && parsed[i][0].t === 'date') dates[i] = x.v
         else { row.value = x.v; row.kind = x.date ? 'date' : x.days ? 'days' : x.time ? 'time' : null }
@@ -1328,8 +1631,8 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
   }
 
   rows.forEach((_, i) => run(i))
-  const { all, time } = counted(rows.map((_, i) => i))
-  return { rows, total: add(all), count: all.length, time }
+  const { all, time, cur, mixed } = counted(rows.map((_, i) => i))
+  return { rows, total: add(all), count: all.length, time, currency: cur, mixed }
 }
 
 const MODES = { half: D.ROUND_HALF_UP, down: D.ROUND_DOWN, up: D.ROUND_UP, even: D.ROUND_HALF_EVEN } as const
@@ -1370,5 +1673,5 @@ export function asFraction(v: Num): string | null {
 /** 255 as 0xFF or 0b11111111. The number must be whole. */
 export function formatBase(v: Num, base: number): string {
   const n = BigInt(v.toFixed(0)), digits = (n < 0n ? -n : n).toString(base).toUpperCase()
-  return (n < 0n ? '-' : '') + (base === 16 ? '0x' : base === 2 ? '0b' : '') + digits
+  return (n < 0n ? '-' : '') + (base === 16 ? '0x' : base === 2 ? '0b' : base === 8 ? '0o' : '') + digits
 }

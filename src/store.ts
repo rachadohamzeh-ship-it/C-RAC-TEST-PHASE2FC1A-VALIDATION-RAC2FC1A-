@@ -1,5 +1,6 @@
 // Notes, settings and extensions, kept in this browser's localStorage.
 import type { Angle, Constant, Format, Rounding, UserFunction } from './engine'
+import { INSIDE } from './edit'
 import { cleanKeypads, readyKeypads, type Keypad } from './keypads'
 import type { Lang } from './i18n'
 import { BUILT_IN, cleanOwn, cleanQuotes, type Quotes, type Rates } from './rates'
@@ -56,7 +57,7 @@ const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object
 function cleanNote(x: unknown): Note | null {
   if (!isObj(x) || typeof x.id !== 'string' || !x.id || typeof x.text !== 'string') return null
   return {
-    id: x.id, text: x.text.replace(/\r\n?/g, '\n'), name: typeof x.name === 'string' ? x.name : '',
+    id: x.id, text: x.text.replace(/\r\n?/g, '\n').replace(INSIDE, ''), name: typeof x.name === 'string' ? x.name : '',
     excluded: Array.isArray(x.excluded) ? x.excluded.filter(n => Number.isInteger(n) && n >= 0) : [],
     updated: typeof x.updated === 'number' ? x.updated : 0, folder: typeof x.folder === 'string' ? x.folder : '',
   }

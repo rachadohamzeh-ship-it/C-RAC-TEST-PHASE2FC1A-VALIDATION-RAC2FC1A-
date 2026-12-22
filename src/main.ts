@@ -42,7 +42,7 @@ const showValue = (r: Row, f = store.settings) => {
   if (r.currency) return n + ' ' + r.currency
   return r.kind !== 'days' ? n : `${n} ${t(days === 1 ? 'day' : last >= 3 && last <= 10 ? 'days' : last > 10 ? 'days11' : 'days100')}`
 }
-const showTotalOf = (r: Result, group = store.settings.group) => r.time ? formatTime(r.total) : format(r.total, { ...store.settings, group })
+const showTotalOf = (r: Result, group = store.settings.group) => r.mixed ? '؟' : r.time ? formatTime(r.total) : format(r.total, { ...store.settings, group }) + (r.currency ? ' ' + r.currency : '')
 /** A line's result for copying: no thousands separators, no unit */
 const copyValue = (r: Row) => r.kind === 'date' ? formatDate(r.value!) : r.kind === 'time' ? formatTime(r.value!) : r.base && r.base !== 10 ? formatBase(r.value!, r.base) : r.solution ? r.solution.roots.map(x => format(x, { ...store.settings, group: false })).join(' , ') : format(r.value!, { ...store.settings, group: false })
 
@@ -126,6 +126,12 @@ interface Snapshot { text: string; excluded: number[]; caret: number }
 let undoStack: Snapshot[] = [], redoStack: Snapshot[] = [], lastEdit = 0, lastCaret = 0
 const snapshot = (): Snapshot => ({ text: note.text, excluded: note.excluded, caret: lastCaret })
 
+/** The line the caret is in, as it was when the caret got there */
+let entered = { note: '', line: -1, lines: 0, text: '' }
+function enter() {
+  const lines = note.text.split('\n'), line = note.text.slice(0, ta.selectionStart).split('\n').length - 1
+  if (entered.note !== note.id || entered.line !== line || entered.lines !== lines.length) entered = { note: note.id, line, lines: lines.length, text: lines[line] ?? '' }
+}
 /** Every text change ends up here, from the keypad and from the phone's keyboard. */
 function commit(text: string, caret: number, end = caret, group = false) {
   if (text === note.text) { ta.setSelectionRange(caret, end); track(); return }
@@ -134,7 +140,7 @@ function commit(text: string, caret: number, end = caret, group = false) {
   if (undoStack.length > 300) undoStack.shift()
   lastEdit = group ? now : 0
   redoStack = []
-  const f = ed.followLines(note.text, text, new Set(note.excluded), caret)
+  const f = ed.followLines(note.text, text, new Set(note.excluded), caret, entered.text)
   const k = ed.keepOrder(f.text, f.caret)
   note.text = k.text
   const kept = k.text.split('\n')
@@ -215,6 +221,7 @@ ta.addEventListener('click', e => {
 const currentLine = () => ta.value.slice(0, ta.selectionStart).split('\n').length - 1
 function track() {
   lastCaret = ta.selectionStart
+  if (ta.value === note.text) enter()
   const i = currentLine()
   rowsEl.querySelector('.cur')?.classList.remove('cur')
   rowsEl.children[i]?.classList.add('cur')
@@ -338,6 +345,7 @@ function toggle(i: number) {
   persist(); render()
 }
 function showTotal() {
+  if (result.mixed) { toast(t('e_mixed')); return }
   const avg = result.count ? result.total.div(result.count) : result.total
   const d = dialog([
     head(t('total')), h('div', { class: 'big' }, showTotalOf(result)),
