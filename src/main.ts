@@ -4,7 +4,7 @@ import * as ed from './edit'
 import { icon } from './icons'
 import { translator, type Key as TKey } from './i18n'
 import { COMMANDS, READY, readyKeypads, TEXT_CHOICES, type Code, type Command, type KeyDef, type Keypad, type ReadyId } from './keypads'
-import { convert, UNITS, type Group } from './units'
+import { convert, formula, GROUPS, UNITS, type Group } from './units'
 import * as store from './store'
 import type { Extension, Note, Template } from './store'
 
@@ -598,20 +598,20 @@ function pickDate() {
 }
 
 /** Small number pad for a function's value or a line number. `inline` is for people who would rather type in the note. */
-function askValue(heading: string, kind: 'one' | 'many' | 'line', done: (v: string) => void, inline: () => void) {
+function askValue(heading: string, kind: 'one' | 'many' | 'line' | 'number', done: (v: string) => void, inline?: () => void) {
   let v = ''
   const at = state()
   const shown = h('output', {})
   const add = (s: string) => { v += s; buzz(); shown.textContent = v }
   const back = () => { v = v.replace(/(, |.)$/u, ''); buzz(); shown.textContent = v }
   const finish = (f: () => void) => { d.close(); ta.setSelectionRange(at.start, at.end); f(); ta.focus({ preventScroll: true }) }
-  const ok = () => finish(() => v.trim() ? done(v.replace(/[\s,]+$/, '')) : inline())
-  const keys = kind === 'line' ? ['7', '8', '9', '', '4', '5', '6', '', '1', '2', '3', '', '', '0'] : ['7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', kind === 'many' ? ', ' : 'π', '0', '00', '.', '$']
+  const ok = () => finish(() => v.trim() ? done(v.replace(/[\s,]+$/, '')) : inline?.())
+  const keys = kind === 'line' ? ['7', '8', '9', '', '4', '5', '6', '', '1', '2', '3', '', '', '0'] : kind === 'number' ? ['7', '8', '9', '-', '4', '5', '6', '000', '1', '2', '3', '00', '0', '.'] : ['7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', kind === 'many' ? ', ' : 'π', '0', '00', '.', '$']
   const d = dialog([
     h('h2', { style: 'text-align:center' }, h('bdi', { dir: kind === 'line' ? 'auto' : 'ltr' }, heading)),
     h('div', { class: 'shown' }, shown, h('button', { type: 'button', 'aria-label': t('backspace'), html: icon('back'), onclick: back })),
     h('div', { class: 'nums' }, ...keys.map(k => k ? h('button', { type: 'button', onclick: () => add(k) }, k === '-' ? '−' : k.trim()) : h('span'))),
-    h('div', { class: 'btns' }, btn(t('ok'), ok, 'main'), btn(t('inLine'), () => finish(inline)), btn(t('cancel'), () => finish(() => {}))),
+    h('div', { class: 'btns' }, btn(t('ok'), ok, 'main'), inline ? btn(t('inLine'), () => finish(inline)) : '', btn(t('cancel'), () => finish(() => {}))),
   ])
   d.addEventListener('keydown', e => {
     if (e.ctrlKey || e.metaKey) return
@@ -781,30 +781,48 @@ function extPage() {
 let unitGroup: Group = 'length'
 const unitFrom: Partial<Record<Group, string>> = {}
 /** Starts from the result of the current line; tapping a row puts that value in the note. */
+const GROUP_ICON: Record<Group, string> = { length: 'ruler', area: 'area', volume: 'cube', weight: 'weight', temperature: 'thermo', time: 'clock', speed: 'gauge', fuel: 'fuel', pressure: 'press', energy: 'bolt' }
 function unitsPage() {
   const here = result?.rows[currentLine()]?.value
-  const input = h('input', { id: 'u-value', inputmode: 'decimal', dir: 'ltr', autocomplete: 'off', 'aria-label': t('value'), value: here ? format(here, { decimals: 10, rounding: 'half', fixed: false, group: false }) : '1', oninput: () => fill(), onfocus: () => input.select() })
+  let v = here ? format(here, { decimals: 10, rounding: 'half', fixed: false, group: false }) : '1'
+  // Our own number pad: the phone's keyboard would cover this page
+  const input = h('button', { id: 'u-value', dir: 'ltr', 'aria-label': t('value'), onclick: () => askValue(unit.value, 'number', x => { v = x; fill() }) })
   const unit = h('select', { id: 'u-unit', dir: 'ltr', 'aria-label': t('unit'), onchange: () => { unitFrom[unitGroup] = unit.value; fill() } })
   const list = h('div', { class: 'conv' })
+  const put = (s: string) => { buzz(); apply(ed.insert(state(), s)); ta.focus({ preventScroll: true }) }
   const fill = () => {
-    const v = normalize(input.value).replace(/[\s,]/g, '')
     const ok = /^-?(\d+\.?\d*|\.\d+)$/.test(v)
+    input.textContent = v
     list.replaceChildren(...UNITS[unitGroup].filter(([u]) => u !== unit.value).map(([u]) => {
       const r = ok ? convert(v, unitGroup, unit.value, u) : ''
       const [int, frac] = r.split('.')
       const shown = int.replace(/\B(?=(\d{3})+$)/g, ',') + (frac ? '.' + frac : '')
-      return h('button', { disabled: !ok, title: t('insert'), onclick: () => { buzz(); apply(ed.insert(state(), r)); ta.focus({ preventScroll: true }) } }, h('b', {}, shown || '—'), h('span', {}, u))
+      return h('div', {},
+        h('button', { disabled: !r, title: t('insert'), onclick: () => put(r) }, h('b', {}, shown || '—'), h('span', {}, u)),
+        h('button', { class: 'fx', disabled: !r, title: t('insertFormula'), 'aria-label': `${t('insertFormula')}: ${u}`, onclick: () => {
+          const f = formula(v, unitGroup, unit.value, u), s = state()
+          const alone = !s.text.slice(s.text.lastIndexOf('\n', s.start - 1) + 1, s.start).trim()
+          put(alone ? f : `(${f})`)
+        } }, 'ƒ'))
     }))
+    list.scrollTop = 0
   }
-  const groups = h('div', { class: 'groups' })
+  const groups = h('div', { class: 'groups', role: 'group', dir: document.documentElement.dir }, ...GROUPS.map(x => h('button', { 'data-g': x, onclick: () => pick(x) }, h('i', { html: icon(GROUP_ICON[x]) }), t(x))))
+  const show = () => {
+    const b = groups.querySelector<HTMLElement>('[aria-pressed=true]')
+    if (b) groups.scrollLeft += b.getBoundingClientRect().left + b.offsetWidth / 2 - groups.getBoundingClientRect().left - groups.clientWidth / 2
+  }
   const pick = (g: Group) => {
     unitGroup = g
-    groups.replaceChildren(...(Object.keys(UNITS) as Group[]).map(x => h('button', { 'aria-pressed': String(x === g), onclick: () => pick(x) }, t(x))))
+    for (const b of groups.children) b.setAttribute('aria-pressed', String((b as HTMLElement).dataset.g === g))
     unit.replaceChildren(...UNITS[g].map(([u]) => h('option', { value: u, selected: u === unitFrom[g] }, u)))
     fill()
+    show()
   }
   pick(unitGroup)
-  return h('div', { class: 'units' }, groups, h('div', { class: 'from' }, input, unit), list)
+  requestAnimationFrame(show)
+  const command = (c: 'back' | 'enter') => h('button', { class: 'cmd', 'aria-label': t(COMMAND[c].aria!), title: t(COMMAND[c].aria!), html: icon(c), onclick: () => { buzz(); COMMAND[c].run(); ta.focus({ preventScroll: true }) } })
+  return h('div', { class: 'units' }, groups, h('div', { class: 'from' }, input, unit, command('back'), command('enter')), list)
 }
 
 // ---------- keypad manager and editor ----------
