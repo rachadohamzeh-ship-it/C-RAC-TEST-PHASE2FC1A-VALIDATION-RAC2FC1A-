@@ -1,17 +1,50 @@
-// Words with a meaning in a sum: "3 thousand", "3 weeks", "today". Keys are lower case, without Arabic vowel signs.
-const table = <T,>(...rows: [T, string][]) => new Map(rows.flatMap(([v, words]) => words.split(' ').map((w): [string, T] => [w, v])))
+// Words with a meaning in a sum: "3 thousand", "خمسة زائد ثلاثة", "every month", "today".
+
+/** Lower case, without vowel signs, and one spelling for letters people write in several ways: مئة and مية are "ميه". */
+export const plain = (w: string) => w.toLowerCase().replace(/[\u064b-\u0652\u0640]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[ئؤ]/g, 'ي')
+const table = <T,>(...rows: [T, string][]) => new Map(rows.flatMap(([v, words]) => words.split(' ').map((w): [string, T] => [plain(w), v])))
+const list = (words: string) => new Set(words.split(' ').map(plain))
 
 /** After a space or right behind the number: 3 thousand, 3 آلاف */
-export const SCALES = table([1e3, 'thousand ألف الف آلاف الاف ألفا الفا'], [1e6, 'million مليون ملايين مليونا'], [1e9, 'billion مليار مليارات مليارا'])
+export const SCALES = table([1e3, 'thousand ألف آلاف ألفا'], [1e6, 'million مليون ملايين مليونا'], [1e9, 'billion مليار مليارات مليارا'])
 /** Only right behind the number. A small m is left alone: "5m" is more likely metres. */
 export const SHORT_SCALES = new Map([['k', 1e3], ['K', 1e3], ['M', 1e6], ['bn', 1e9]])
 
-export type Unit = 'day' | 'week' | 'month' | 'year'
-export const UNITS = table<Unit>(['day', 'day days يوم يوما أيام ايام'], ['week', 'week weeks أسبوع اسبوع أسبوعا اسبوعا أسابيع اسابيع'],
-  ['month', 'month months شهر شهرا أشهر اشهر شهور'], ['year', 'year years سنة سنه سنوات سنين عام عاما أعوام اعوام'])
-/** One word for two: يومين */
-export const PAIRS = table<Unit>(['day', 'يومين يومان'], ['week', 'أسبوعين اسبوعين أسبوعان اسبوعان'], ['month', 'شهرين شهران'], ['year', 'سنتين سنتان عامين عامان'])
-export const TODAY = new Set(['today', 'اليوم'])
-export const OF = new Set(['of', 'من'])
+const HUNDREDS = ['ثلاث ثلث تلت تلات', 'أربع', 'خمس', 'ست', 'سبع', 'ثمان ثماني ثمن تمن تمان', 'تسع']
+export const NUMBERS = table([1, 'واحد واحدة أحد إحدى'], [2, 'اثنان اثنين اثنتان اثنتين اثنا اثني اثنتا اثنتي اتنين تنين ثنين'], [3, 'ثلاث ثلاثة تلات تلاتة'], [4, 'أربع أربعة'], [5, 'خمس خمسة'], [6, 'ست ستة'],
+  [7, 'سبع سبعة'], [8, 'ثمان ثماني ثمانية تمان تمانية'], [9, 'تسع تسعة'], [10, 'عشر عشرة'],
+  [11, 'حدعش احدعش'], [12, 'طنعش اتنعش اطنعش'], [13, 'تلتعش تلاتعش ثلاثطعش'], [14, 'أربعتعش أربعطعش'], [15, 'خمستعش خمسطعش'], [16, 'ستعش سطعش'], [17, 'سبعتعش سبعطعش'], [18, 'تمنتعش تمنطعش'], [19, 'تسعتعش تسعطعش'],
+  [20, 'عشرون عشرين'], [30, 'ثلاثون ثلاثين تلاتين'], [40, 'أربعون أربعين'], [50, 'خمسون خمسين'], [60, 'ستون ستين'], [70, 'سبعون سبعين'], [80, 'ثمانون ثمانين تمانين'], [90, 'تسعون تسعين'],
+  [100, 'مئة مائة'], [200, 'مئتان مئتين مائتان مائتين'], ...HUNDREDS.map((w, i): [number, string] => [(i + 3) * 100, w.split(' ').flatMap(x => [x + 'مئة', x + 'مائة']).join(' ')]),
+  [2e3, 'ألفان ألفين'], [2e6, 'مليونان مليونين'], [2e9, 'ملياران مليارين'], ...[...SCALES].filter(([w]) => !/[a-z]/.test(w)).map(([w, v]): [number, string] => [v, w]))
+/** Numbers that are also everyday words; on their own they stay words. مية is also "water", ست "lady". */
+export const SHY = new Set(['واحد', 'واحدة', 'واحده', 'أحد', 'احد', 'إحدى', 'ست', 'سبع', 'ألف', 'الف', 'مية', 'ميه'])
+export const FRACTIONS = table<[number, number]>([[1, 2], 'نصف نص'], [[1, 3], 'ثلث تلت'], [[2, 3], 'ثلثا ثلثي ثلثين تلتين'], [[1, 4], 'ربع'])
 
-export const plain = (w: string) => w.toLowerCase().replace(/[\u064b-\u0652]/g, '')
+/** Between two values. */
+export const OPERATORS = table(['+', 'زائد زايد plus'], ['-', 'ناقص minus'], ['*', 'ضرب مضروب مضروبة بسعر times'], ['/', 'تقسيم مقسوم مقسومة divided'])
+/** "500 على 4", but "11% على 500" is a part of 500. */
+export const ON = plain('على')
+export const PERCENT = list('بالمئة بالمائة percent')
+export const CENTS = list('سنت سنتا cent cents')
+
+export type Unit = 'day' | 'week' | 'month' | 'year'
+export const UNITS = table<Unit>(['day', 'day days يوم يوما أيام'], ['week', 'week weeks أسبوع أسبوعا أسابيع'],
+  ['month', 'month months شهر شهرا أشهر شهور'], ['year', 'year years سنة سنوات سنين عام عاما أعوام'])
+/** One word for two: يومين */
+export const PAIRS = table<Unit>(['day', 'يومين يومان'], ['week', 'أسبوعين أسبوعان'], ['month', 'شهرين شهران'], ['year', 'سنتين سنتان عامين عامان'])
+/** "كل شهر", "every 3 months" */
+export const EVERY = list('كل every each per a')
+export const PERIODS = table<Unit>(['day', 'يوميا daily باليوم'], ['week', 'أسبوعيا weekly بالأسبوع'], ['month', 'شهريا monthly بالشهر'], ['year', 'سنويا yearly annually بالسنة'])
+/** "على مدى سنتين", "for 2 years" */
+export const DURING = list('لمدة مدة خلال طوال طيلة for over during')
+export const SPAN = list('مدى مدار')
+/** How many of the first unit there are in the second. A month is 30 days when counting by the day; a year is 52 weeks. */
+export const PER: Record<Unit, Record<Unit, [number, number]>> = {
+  day: { day: [1, 1], week: [7, 1], month: [30, 1], year: [365, 1] },
+  week: { day: [1, 7], week: [1, 1], month: [52, 12], year: [52, 1] },
+  month: { day: [1, 30], week: [12, 52], month: [1, 1], year: [12, 1] },
+  year: { day: [1, 365], week: [1, 52], month: [1, 12], year: [1, 1] },
+}
+export const TODAY = list('today اليوم')
+export const OF = list('of من')

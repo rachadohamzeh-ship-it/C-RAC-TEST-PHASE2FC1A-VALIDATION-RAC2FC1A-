@@ -313,6 +313,7 @@ function showResult(i: number) {
   const d = dialog([
     head(t('result', i + 1)),
     h('div', { class: 'big' }, shown),
+    ...(r.read ? [h('p', {}, t('understood') + ' ', h('bdi', { dir: 'ltr' }, ordered(r.read)))] : []),
     ...(!r.kind && full !== shown.replace(/,/g, '') ? [h('p', {}, t('exact') + ': ', h('bdi', { dir: 'ltr' }, full))] : []),
     ...(r.kind ? [] : taxLines(r.value)),
     h('div', { class: 'btns' },
