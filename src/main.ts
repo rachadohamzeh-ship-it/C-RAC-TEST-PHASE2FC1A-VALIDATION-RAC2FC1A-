@@ -1,5 +1,5 @@
 import './style.css'
-import { checkFunction, compute as computeLines, format, FUNCTION_NAMES, isReserved, normalize, withTax, type Num, type Result } from './engine'
+import { checkFunction, compute as computeLines, format, formatDate, FUNCTION_NAMES, isReserved, normalize, today, withTax, type Num, type Result, type Row } from './engine'
 import * as ed from './edit'
 import { helpFor } from './help'
 import { icon } from './icons'
@@ -30,6 +30,15 @@ let note: Note
 let result: Result
 let mode: 'keys' | 'abc' | 'hidden' = 'keys'
 const compute = (n: Pick<Note, 'text' | 'excluded'>) => computeLines(n.text.split('\n'), new Set(n.excluded), store.extensions.constants, store.settings.angle, store.extensions.functions)
+
+/** A line's result as shown: a number, a date or a number of days */
+const showValue = (r: Row, f = store.settings) => {
+  if (!r.value || r.kind === 'date') return r.value ? formatDate(r.value) : ''
+  const n = format(r.value, f), days = r.value.abs().toNumber(), last = days % 100
+  return r.kind !== 'days' ? n : `${n} ${t(days === 1 ? 'day' : last >= 3 && last <= 10 ? 'days' : last > 10 ? 'days11' : 'days100')}`
+}
+/** A line's result for copying: no thousands separators, no unit */
+const copyValue = (r: Row) => r.kind === 'date' ? formatDate(r.value!) : format(r.value!, { ...store.settings, group: false })
 
 // ---------- layout ----------
 const app = document.getElementById('app')!
@@ -228,7 +237,7 @@ function render() {
       at = s.end
     }
     c.append(line.slice(at) || (at ? '' : '\u200b'))
-    const shown = r.error ? '؟' : r.value ? format(r.value, store.settings) : ''
+    const shown = r.error ? '؟' : showValue(r)
     return h('div', { class: 'row' + (r.subtotal ? ' sub' : '') + (r.skipped ? ' skip' : '') },
       h('button', { class: 'n', tabindex: '-1', 'aria-label': t('insertRef', '$' + (i + 1)), onclick: () => { apply(ed.insert(state(), '$' + (i + 1))); ta.focus({ preventScroll: true }) } }, String(i + 1)),
       c,
@@ -243,6 +252,10 @@ function render() {
   track()
 }
 
+// "today" may have changed while the app was in the background
+let shownOn = today()
+document.addEventListener('visibilitychange', () => { if (!document.hidden && shownOn !== today()) { shownOn = today(); render() } })
+
 // Tap a result for its options, hold it to copy.
 let holdTimer = 0, held = false
 rowsEl.addEventListener('pointerdown', e => {
@@ -251,8 +264,8 @@ rowsEl.addEventListener('pointerdown', e => {
   clearTimeout(holdTimer)
   if (b) holdTimer = window.setTimeout(() => {
     held = true
-    const v = result.rows[Number(b.dataset.i)]?.value
-    if (v) { buzz(); copy(format(v, { ...store.settings, group: false })) }
+    const r = result.rows[Number(b.dataset.i)]
+    if (r?.value) { buzz(); copy(copyValue(r)) }
   }, 500)
 })
 for (const ev of ['pointerup', 'pointercancel', 'pointerleave']) rowsEl.addEventListener(ev, () => clearTimeout(holdTimer))
@@ -296,16 +309,16 @@ function showResult(i: number) {
   const r = result.rows[i], ref = '$' + (i + 1)
   if (r.error) { toast(t(`e_${r.error}`)); return }
   if (!r.value) return
-  const shown = format(r.value, store.settings), full = r.value.toString()
+  const shown = showValue(r), full = r.value.toString()
   const d = dialog([
     head(t('result', i + 1)),
     h('div', { class: 'big' }, shown),
-    ...(full !== shown.replace(/,/g, '') ? [h('p', {}, t('exact') + ': ', h('bdi', { dir: 'ltr' }, full))] : []),
-    ...taxLines(r.value),
+    ...(!r.kind && full !== shown.replace(/,/g, '') ? [h('p', {}, t('exact') + ': ', h('bdi', { dir: 'ltr' }, full))] : []),
+    ...(r.kind ? [] : taxLines(r.value)),
     h('div', { class: 'btns' },
-      btn(t('copy'), () => { d.close(); copy(format(r.value!, { ...store.settings, group: false })) }, 'main'),
+      btn(t('copy'), () => { d.close(); copy(copyValue(r)) }, 'main'),
       btn(t('insertRef', ref), () => { d.close(); apply(ed.insert(state(), ref)); ta.focus() }),
-      !r.subtotal && !r.intermediate && btn(t(r.excluded ? 'include' : 'exclude'), () => { d.close(); toggle(i) })),
+      !r.subtotal && !r.intermediate && !r.kind && btn(t(r.excluded ? 'include' : 'exclude'), () => { d.close(); toggle(i) })),
   ])
 }
 function toggle(i: number) {
@@ -492,7 +505,7 @@ function editTemplate(x: Template | null, after: () => void, from?: Note) {
 /** The note with its results, for pasting into a message. */
 function asText(n: Note) {
   const lines = n.text.split('\n'), r = compute(n)
-  return lines.map((l, i) => ed.stripMarks(l) + (r.rows[i].value ? ' = ' + format(r.rows[i].value!, store.settings) : '')).join('\n').trimEnd()
+  return lines.map((l, i) => ed.stripMarks(l) + (r.rows[i].value ? ' = ' + showValue(r.rows[i]) : '')).join('\n').trimEnd()
     + `\n${t('total')}: ${format(r.total, store.settings)}`
 }
 
@@ -650,7 +663,7 @@ function editFunction(x: OwnFunction | null, after: () => void) {
     if (problem(f)) { example.textContent = ''; return }
     const call = `${f.name}(${f.params.map((_, i) => [100, 50, 20, 10, 5][i] ?? 1).join(', ')})`
     const r = computeLines([...note.text.split('\n'), call], new Set(), all.constants, store.settings.angle, [...others, f]).rows.at(-1)!
-    example.replaceChildren(t('example'), ' ', h('bdi', { dir: 'ltr' }, ordered(`${call} = ${r.value ? format(r.value, store.settings) : '؟'}`)))
+    example.replaceChildren(t('example'), ' ', h('bdi', { dir: 'ltr' }, ordered(`${call} = ${showValue(r) || '؟'}`)))
   }
   body.addEventListener('input', () => {
     const o = ed.keepOrder(body.value, body.selectionStart ?? 0, true)
@@ -899,7 +912,7 @@ const unitFrom: Partial<Record<Group, string>> = {}
 /** Starts from the result of the current line; tapping a row puts that value in the note. */
 const GROUP_ICON: Record<Group, string> = { length: 'ruler', area: 'area', volume: 'cube', weight: 'weight', temperature: 'thermo', time: 'clock', speed: 'gauge', fuel: 'fuel', pressure: 'press', energy: 'bolt' }
 function unitsPage() {
-  const here = result?.rows[currentLine()]?.value
+  const row = result?.rows[currentLine()], here = row?.kind === 'date' ? null : row?.value
   let v = here ? format(here, { decimals: 10, rounding: 'half', fixed: false, group: false }) : '1'
   // Our own number pad: the phone's keyboard would cover this page
   const input = h('button', { id: 'u-value', dir: 'ltr', 'aria-label': t('value'), onclick: () => askValue(unit.value, 'number', x => { v = x; fill() }) })

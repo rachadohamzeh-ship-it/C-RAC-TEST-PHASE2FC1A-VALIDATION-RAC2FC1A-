@@ -1,5 +1,6 @@
 // Calculation engine: turns the lines of a note into results. No DOM access.
 import Decimal from 'decimal.js'
+import { OF, PAIRS, plain, SCALES, SHORT_SCALES, TODAY, UNITS, type Unit } from './words'
 
 const D = Decimal.clone({ precision: 34, maxE: 5000, minE: -5000 })
 export type Num = Decimal
@@ -12,6 +13,8 @@ export type SpanKind = 'num' | 'op' | 'ref' | 'name' | 'fn' | 'text' | 'comment'
 export interface Span { start: number; end: number; kind: SpanKind }
 export interface Row {
   value: Num | null
+  /** a date, as days since 1970, or a number of days between two dates; neither counts in totals */
+  kind: 'date' | 'days' | null
   error: ErrorCode | null
   subtotal: boolean
   excluded: boolean
@@ -24,11 +27,15 @@ export interface Row {
 export interface Result { rows: Row[]; total: Num; count: number }
 
 interface Token {
-  t: 'num' | 'ref' | 'name' | 'fn' | 'ans' | 'op'
+  t: 'num' | 'ref' | 'name' | 'fn' | 'ans' | 'op' | 'date'
   start: number
   end: number
   op?: string
   value?: Num
+  /** "3 weeks": what is counted, when added to a date */
+  unit?: Unit
+  /** date written as "today" */
+  today?: boolean
   /** ref/name: zero-based line this points to */
   line?: number
   fn?: string
@@ -110,7 +117,7 @@ function one(a: Num[], f: (x: Num) => Num) {
 const SUBTOTAL = /^\s*(?:sub-?total|st|(?:ال)?مجموع(?:\s+(?:ال)?فرعي)?)\s*:?\s*$/iu
 const ASSIGN = /^\s*([\p{L}_][\p{L}\p{M}\p{N}_]*(?:\s+[\p{L}\p{N}_][\p{L}\p{M}\p{N}_]*)*)\s*=\s*(?=\S)/u
 const WORD = /[\p{L}\p{M}_][\p{L}\p{M}\p{N}_]*/uy
-const DATE = /\d{1,2}\/\d{1,2}\/\d{4}(?!\d)/y
+const DATE = /(\d{1,2})\/(\d{1,2})\/(\d{4})(?!\d)/y
 const NUM_GROUPED = /\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?/y
 const NUM = /\d+\.?\d*|\.\d+/y
 const REF = /\$(\d+)/y
@@ -165,12 +172,46 @@ class Names {
   }
 }
 
+/** Days since 1970, or null for something like 31/2/2026. */
+function dayNumber(y: number, m: number, d: number): number | null {
+  const x = new Date(Date.UTC(y, m - 1, d))
+  return y >= 1000 && x.getUTCMonth() === m - 1 && x.getUTCDate() === d ? x.getTime() / 864e5 : null
+}
+export const today = (now = new Date()) => dayNumber(now.getFullYear(), now.getMonth() + 1, now.getDate())!
+const makeDate = (n: number) => new Date(n * 864e5)
+export function formatDate(v: Num): string {
+  const x = makeDate(v.toNumber()), p = (n: number) => String(n).padStart(2, '0')
+  return `${p(x.getUTCDate())}/${p(x.getUTCMonth() + 1)}/${x.getUTCFullYear()}`
+}
+function shiftDate(date: Num, by: Num, unit: Unit = 'day'): Num {
+  if (!by.isInteger() || by.abs().gt(4e6)) throw new CalcError('math')
+  const n = by.toNumber(), x = makeDate(date.toNumber())
+  let out = date.toNumber() + n * (unit === 'week' ? 7 : 1)
+  if (unit === 'month' || unit === 'year') {
+    const months = x.getUTCFullYear() * 12 + x.getUTCMonth() + n * (unit === 'year' ? 12 : 1), y = Math.floor(months / 12), m = months - y * 12
+    // a month after 31 January is the last day of February
+    out = Date.UTC(y, m, Math.min(x.getUTCDate(), new Date(Date.UTC(y, m + 1, 0)).getUTCDate())) / 864e5
+  }
+  const year = makeDate(out).getUTCFullYear()
+  if (!(year >= 1000 && year <= 9999)) throw new CalcError('math')
+  return new D(out)
+}
+
+/** Reads "k", " thousand" and "3 آلاف و500" behind a number; returns the size of the unit and where it ends. */
+function scaleAt(s: string, at: number, names: Names): { by: number; end: number } | null {
+  const sp = exec(SPACE, s, at), start = at + (sp?.[0].length ?? 0), m = exec(WORD, s, start)
+  if (!m || names.match(s, start)) return null
+  const by = SCALES.get(plain(m[0])) ?? (sp ? undefined : SHORT_SCALES.get(m[0]))
+  return by ? { by, end: start + m[0].length } : null
+}
+const AND = /\s*و\s*(?=\d)/y
+
 function exec(re: RegExp, s: string, at: number) {
   re.lastIndex = at
   return re.exec(s)
 }
 
-function tokenize(s: string, from: number, names: Names, own: Names): { tokens: Token[]; spans: Span[] } {
+function tokenize(s: string, from: number, names: Names, own: Names, now: number): { tokens: Token[]; spans: Span[] } {
   const tokens: Token[] = [], spans: Span[] = []
   const parens: boolean[] = [] // true for a function call
   let i = from, gap = false
@@ -185,11 +226,29 @@ function tokenize(s: string, from: number, names: Names, own: Names): { tokens: 
   while (i < s.length) {
     let m: RegExpExecArray | null
     if ((m = exec(SPACE, s, i))) { i += m[0].length; continue }
-    if ((m = exec(DATE, s, i))) { text(i + m[0].length); continue }
+    if ((m = exec(DATE, s, i))) {
+      const day = dayNumber(Number(m[3]), Number(m[2]), Number(m[1])), end = i + m[0].length
+      if (day === null) text(end); else add({ t: 'date', value: new D(day) }, end, 'num')
+      continue
+    }
     const inCall = parens[parens.length - 1] === true
     if ((!inCall && (m = exec(NUM_GROUPED, s, i))) || (m = exec(NUM, s, i))) {
       const clean = m[0].replace(/,/g, '').replace(/\.$/, '')
-      add({ t: 'num', value: new D(clean) }, i + m[0].length, 'num')
+      let value = new D(clean), end = i + m[0].length, scale = scaleAt(s, end, names)
+      if (scale) {
+        value = value.mul(scale.by)
+        end = scale.end
+        // "3 آلاف و500", "2 مليون و300 ألف"
+        for (let and; scale && (and = exec(AND, s, end));) {
+          const from = end + and[0].length, n = exec(NUM_GROUPED, s, from) ?? exec(NUM, s, from)!
+          const next = scaleAt(s, from + n[0].length, names)
+          const more = new D(n[0].replace(/,/g, '').replace(/\.$/, '')).mul(next?.by ?? 1)
+          value = value.add(more)
+          end = next?.end ?? from + n[0].length
+          scale = next
+        }
+      }
+      add({ t: 'num', value }, end, 'num')
       continue
     }
     if ((m = exec(REF, s, i))) { add({ t: 'ref', line: Number(m[1]) - 1 }, i + m[0].length, 'ref'); continue }
@@ -202,7 +261,14 @@ function tokenize(s: string, from: number, names: Names, own: Names): { tokens: 
       add({ t: 'op', op: '*' }, i + 1, 'op'); continue
     }
     if ((m = exec(WORD, s, i))) {
-      const w = m[0].toLowerCase(), end = i + m[0].length
+      const w = m[0].toLowerCase(), end = i + m[0].length, bare = plain(w), last = tokens.at(-1), unit = UNITS.get(bare)
+      if (TODAY.has(bare)) { add({ t: 'date', value: new D(now), today: true }, end, 'num'); continue }
+      // "15% of 490"
+      if (OF.has(bare) && last?.op === '%' && !gap) { add({ t: 'op', op: 'of' }, end, 'op'); continue }
+      if (unit && last && !gap && !last.unit && (last.t === 'num' || last.t === 'ref' || last.t === 'name')) { last.unit = unit; last.end = end; text(end); continue }
+      // "+ شهر", "+ شهرين"
+      const one = unit ?? PAIRS.get(bare)
+      if (one && !gap && (last?.op === '+' || last?.op === '-') && tokens.at(-2)?.t === 'date') { add({ t: 'num', value: new D(unit ? 1 : 2), unit: one }, end, 'num'); continue }
       if (w === 'ans') { add({ t: 'ans' }, end, 'ref'); continue }
       if (w === 'mod') { add({ t: 'op', op: 'mod' }, end, 'op'); continue }
       if (Object.hasOwn(FUNCTIONS, w) && /^\s*\(/.test(s.slice(end))) {
@@ -222,7 +288,36 @@ function tokenize(s: string, from: number, names: Names, own: Names): { tokens: 
     }
     text(i + (s.codePointAt(i)! > 0xffff ? 2 : 1))
   }
-  return { tokens, spans }
+  return settleWords(tokens, spans)
+}
+
+/**
+ * Dates and "of" are ordinary words unless they are part of a sum: "22/12/2026 coffee 5" is 5.
+ * Those that aren't become text.
+ */
+function settleWords(tokens: Token[], spans: Span[]): { tokens: Token[]; spans: Span[] } {
+  if (!tokens.some(t => t.t === 'date' || t.op === 'of')) return { tokens, spans }
+  const out: Token[] = []
+  const sign = (t?: Token) => t?.op === '+' || t?.op === '-'
+  const alone = tokens.filter(t => t.op !== '=').length === 1
+  tokens.forEach((t, i) => {
+    const prev = out.at(-1), next = tokens[i + 1], then = tokens[i + 2]
+    let keep = true
+    if (t.op === 'of') keep = !!next && (isValue(next) || next.op === '(' || (next.op === '-' && !next.gap && then?.start === next.end))
+    else if (t.t === 'date') {
+      const left = out.at(-2)
+      const behind = sign(prev) && !t.gap && !!left && (left.t === 'date' || left.t === 'ref' || left.t === 'name' || left.op === ')' || !!left.unit)
+      const ahead = (!prev || ['(', ',', '='].includes(prev.op ?? '')) && sign(next) && !next.gap && (!then
+        // "22/12/2026 - rent 500" is a dash, and "the day - 500" is no date either
+        || then.t === 'date' || then.t === 'ref' || then.t === 'name' || then.op === '(' || !!then.unit || (then.t === 'num' && !then.gap && !t.today))
+      keep = behind || ahead || (alone && !t.today)
+    }
+    if (keep) { out.push(t); return }
+    const span = spans.find(s => s.start === t.start)
+    if (span) span.kind = 'text'
+    if (next) next.gap = true
+  })
+  return { tokens: out, spans }
 }
 
 const isValue = (t: Token) => t.t !== 'op'
@@ -250,10 +345,10 @@ function trimTokens(tokens: Token[]): Token[] {
 }
 
 interface Env {
-  lookup(line: number): Num
+  lookup(line: number): Val
   /** counted values of lines from..to */
   range(from: number, to: number): Num[]
-  ans(): Num
+  ans(): Val
   angle: Angle
   /** user functions being worked out, to notice one that calls itself */
   active: Set<Compiled>
@@ -262,6 +357,9 @@ interface Env {
   /** values of the inputs, inside a user function */
   params?: Num[]
 }
+
+/** A number, a date (days since 1970) or a number of days. `pct` and `unit` tell how it was written. */
+interface Val { v: Num; date?: boolean; days?: boolean; pct?: boolean; unit?: Unit }
 
 export interface UserFunction { name: string; params: string[]; body: string }
 interface Compiled { params: string[]; tokens(): Token[] }
@@ -276,9 +374,9 @@ function compile({ params, body }: UserFunction, constants: Constant[], own: Nam
       if (done) return done
       const names = constantNames(constants), s = normalize(body)
       params.forEach((p, param) => names.set(normalize(p), { param }))
-      const { tokens, spans } = tokenize(s, /^\s*=?/.exec(s)![0].length, names, own)
+      const { tokens, spans } = tokenize(s, /^\s*=?/.exec(s)![0].length, names, own, today())
       // In a note other words are ignored; in a formula they are a mistake
-      const odd = spans.find(x => x.kind === 'text') ?? tokens.find(x => x.t === 'ans')
+      const odd = spans.find(x => x.kind === 'text' && !tokens.some(t => t.start <= x.start && t.end >= x.end)) ?? tokens.find(x => x.t === 'ans')
       if (odd) throw new UnknownWord(s.slice(odd.start, odd.end))
       if (!tokens.some(isValue) || tokens.some(x => x.op === '=') || trimTokens(tokens).length !== tokens.length) throw new CalcError('syntax')
       return done = tokens
@@ -295,8 +393,8 @@ function ownNames(functions: UserFunction[], constants: Constant[]): Names {
 export function checkFunction(f: UserFunction, functions: UserFunction[], constants: Constant[]): { error: 'syntax' | 'cycle' } | { word: string } | null {
   const own = ownNames([...functions, f], constants), one = new D(1)
   try {
-    evaluate(tokenize(`${normalize(f.name)}(${f.params.map(() => 1).join()})`, 0, new Names(), own).tokens,
-      { lookup: () => one, range: () => [one], ans: () => one, angle: 'rad', active: new Set(), calls: { n: 0 } })
+    evaluate(tokenize(`${normalize(f.name)}(${f.params.map(() => 1).join()})`, 0, new Names(), own, today()).tokens,
+      { lookup: () => ({ v: one }), range: () => [one], ans: () => ({ v: one }), angle: 'rad', active: new Set(), calls: { n: 0 } })
   } catch (e) {
     if (e instanceof UnknownWord) return { word: e.word }
     if (e instanceof CalcError && (e.code === 'syntax' || e.code === 'cycle')) return { error: e.code }
@@ -304,82 +402,92 @@ export function checkFunction(f: UserFunction, functions: UserFunction[], consta
   return null
 }
 
-function evaluate(tokens: Token[], env: Env): Num {
+function evaluate(tokens: Token[], env: Env): Val {
   const { lookup, range, ans, angle, active, calls, params } = env
   let p = 0
   const peek = () => tokens[p]?.op
   const eat = (op: string) => peek() === op ? (p++, true) : false
 
-  function add(): Num {
-    let left = mul().v
+  /** Only adding and subtracting make sense for a date. */
+  const number = (x: Val): Num => { if (x.date) throw new CalcError('syntax'); return x.v }
+
+  function add(): Val {
+    let left = mul()
     for (;;) {
       const sign = eat('+') ? 1 : eat('-') ? -1 : 0
       if (!sign) return left
       const r = mul()
-      // 200 + 10% = 220
-      const amount = r.pct ? left.mul(r.v) : r.v
-      left = sign > 0 ? left.add(amount) : left.sub(amount)
+      if (left.date && r.date) {
+        if (sign > 0) throw new CalcError('syntax')
+        left = { v: left.v.sub(r.v), days: true }
+      } else if (left.date || r.date) {
+        const [date, by] = left.date ? [left, r] : [r, left]
+        if (by.pct || (r.date && sign < 0)) throw new CalcError('syntax')
+        left = { v: shiftDate(date.v, by.v.mul(sign), by.unit), date: true }
+      } else {
+        // 200 + 10% = 220
+        const amount = r.pct ? left.v.mul(r.v) : r.v
+        left = { v: sign > 0 ? left.v.add(amount) : left.v.sub(amount), days: left.days || r.days }
+      }
     }
   }
-  function mul(): { v: Num; pct: boolean } {
-    let { v, pct } = implicit()
+  function mul(): Val {
+    let left = implicit()
     for (;;) {
-      const op = eat('*') ? '*' : eat('/') ? '/' : eat('mod') ? 'mod' : ''
-      if (!op) return { v, pct }
-      const r = implicit().v
-      if (op !== '*' && r.isZero()) throw new CalcError('math')
-      v = op === '*' ? v.mul(r) : op === '/' ? v.div(r) : v.mod(r)
-      pct = false
+      const op = eat('*') || eat('of') ? '*' : eat('/') ? '/' : eat('mod') ? 'mod' : ''
+      if (!op) return left
+      const r = implicit(), a = number(left), b = number(r)
+      if (op !== '*' && b.isZero()) throw new CalcError('math')
+      left = { v: op === '*' ? a.mul(b) : op === '/' ? a.div(b) : a.mod(b), unit: left.unit ?? r.unit }
     }
   }
   // "10Half" and "2(3+4)" multiply, and bind tighter than "/"
-  function implicit(): { v: Num; pct: boolean } {
-    let { v, pct } = unary()
+  function implicit(): Val {
+    let left = unary()
     for (;;) {
       const n = tokens[p]
-      if (!n || n.gap || !(n.t === 'name' || n.t === 'ref' || n.t === 'fn' || n.t === 'ans' || n.op === '(')) return { v, pct }
-      v = v.mul(power().v)
-      pct = false
+      if (!n || n.gap || !(n.t === 'name' || n.t === 'ref' || n.t === 'fn' || n.t === 'ans' || n.op === '(')) return left
+      left = { v: number(left).mul(number(power())) }
     }
   }
-  function unary(): { v: Num; pct: boolean } {
-    if (eat('-')) { const r = unary(); return { v: r.v.neg(), pct: r.pct } }
+  function unary(): Val {
+    if (eat('-')) { const r = unary(); return { ...r, v: number(r).neg() } }
     if (eat('+')) return unary()
     return power()
   }
-  function power(): { v: Num; pct: boolean } {
-    const base = primary()
-    let v = base, pct = false
+  function power(): Val {
+    let left = primary()
     for (;;) {
-      if (eat('!')) { v = factorial(v); pct = false }
-      else if (eat('%')) { v = v.div(100); pct = true }
+      if (eat('!')) left = { v: factorial(number(left)) }
+      else if (eat('%')) left = { v: number(left).div(100), pct: true }
       else break
     }
-    if (eat('^')) return { v: v.pow(unary().v), pct: false }
-    return { v, pct }
+    if (eat('^')) return { v: number(left).pow(number(unary())) }
+    return left
   }
-  function primary(): Num {
+  function primary(): Val {
     const t = tokens[p++]
     if (!t) throw new CalcError('syntax')
-    if (t.t === 'num') return t.value!
-    if (t.t === 'ref') return lookup(t.line!)
-    if (t.t === 'name') return t.param !== undefined ? params![t.param] : t.value ?? lookup(t.line!)
+    if (t.t === 'num') return { v: t.value!, unit: t.unit }
+    if (t.t === 'date') return { v: t.value!, date: true }
+    if (t.t === 'ref') return { ...lookup(t.line!), unit: t.unit }
+    if (t.t === 'name') return { ...(t.param !== undefined ? { v: params![t.param] } : t.value ? { v: t.value } : lookup(t.line!)), unit: t.unit }
     if (t.t === 'ans') return ans()
     if (t.t === 'fn') {
       // √16 works without brackets
-      if (peek() !== '(' && t.end - t.start === 1) return FUNCTIONS.sqrt([primary()], angle)
+      if (peek() !== '(' && t.end - t.start === 1) return { v: FUNCTIONS.sqrt([number(primary())], angle) }
       if (!eat('(')) throw new CalcError('syntax')
       // sum($1, $3) covers every line from 1 to 3
       const [x, sep, y, close] = tokens.slice(p, p + 4)
       if ((t.fn === 'sum' || t.fn === 'avg') && x?.t === 'ref' && sep?.op === ',' && y?.t === 'ref' && (!close || close.op === ')')) {
         p += 4
         const all = range(Math.min(x.line!, y.line!), Math.max(x.line!, y.line!))
-        return t.fn === 'sum' ? all.reduce((a, b) => a.add(b), new D(0)) : FUNCTIONS.avg(all, angle)
+        return { v: t.fn === 'sum' ? all.reduce((a, b) => a.add(b), new D(0)) : FUNCTIONS.avg(all, angle) }
       }
       const args: Num[] = []
-      do args.push(add()); while (eat(','))
+      do args.push(number(add())); while (eat(','))
       if (!eat(')') && p < tokens.length) throw new CalcError('syntax')
-      return t.user ? callUser(t.user, args) : FUNCTIONS[t.fn!](args, angle)
+      return t.user ? callUser(t.user, args) : { v: FUNCTIONS[t.fn!](args, angle) }
     }
     if (t.op === '(') {
       const v = add()
@@ -389,7 +497,7 @@ function evaluate(tokens: Token[], env: Env): Num {
     throw new CalcError('syntax')
   }
 
-  function callUser(f: Compiled, args: Num[]): Num {
+  function callUser(f: Compiled, args: Num[]): Val {
     if (args.length !== f.params.length) throw new CalcError('syntax')
     if (active.has(f)) throw new CalcError('cycle')
     if (++calls.n > 100_000) throw new CalcError('math')
@@ -399,7 +507,7 @@ function evaluate(tokens: Token[], env: Env): Num {
 
   const v = add()
   if (p < tokens.length) throw new CalcError('syntax')
-  if (!v.isFinite()) throw new CalcError('math')
+  if (!v.v.isFinite()) throw new CalcError('math')
   return v
 }
 
@@ -415,13 +523,13 @@ function constantNames(constants: Constant[]): Names {
   return names
 }
 
-export function compute(lines: string[], excluded: ReadonlySet<number>, constants: Constant[], angle: Angle = 'rad', functions: UserFunction[] = []): Result {
+export function compute(lines: string[], excluded: ReadonlySet<number>, constants: Constant[], angle: Angle = 'rad', functions: UserFunction[] = [], now = today()): Result {
   const names = constantNames(constants), own = ownNames(functions, constants)
   const active = new Set<Compiled>(), calls = { n: 0 }
 
   const parsed: Token[][] = []
   const rows: Row[] = lines.map((raw, i) => {
-    const row: Row = { value: null, error: null, subtotal: false, excluded: excluded.has(i), intermediate: false, skipped: false, spans: [] }
+    const row: Row = { value: null, kind: null, error: null, subtotal: false, excluded: excluded.has(i), intermediate: false, skipped: false, spans: [] }
     const full = normalize(raw)
     const cut = full.search(/;|\/\//)
     const s = cut < 0 ? full : full.slice(0, cut)
@@ -455,7 +563,7 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
       }
       if (!row.intermediate) mark()
       const a = ASSIGN.exec(s.slice(from))
-      const rhs = a && tokenize(s, from + a[0].length, names, own)
+      const rhs = a && tokenize(s, from + a[0].length, names, own, now)
       if (a && rhs!.tokens.some(isValue)) {
         const start = from + a[0].length - a[0].trimStart().length
         const eq = s.indexOf('=', from)
@@ -463,7 +571,7 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         tokens = trimTokens(rhs!.tokens)
         names.set(a[1], { line: i })
       } else {
-        const r = tokenize(s, from, names, own)
+        const r = tokenize(s, from, names, own, now)
         row.spans.push(...r.spans)
         tokens = trimTokens(r.tokens)
       }
@@ -474,16 +582,19 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
   })
 
   const state = new Uint8Array(lines.length) // 0 new, 1 running, 2 done
-  const lookup = (line: number): Num => {
+  /** a line that is only a date shows no result, but can be referred to */
+  const dates: (Num | undefined)[] = []
+  const lookup = (line: number): Val => {
     if (line < 0 || line >= rows.length) throw new CalcError('ref')
     if (state[line] === 1) throw new CalcError('cycle')
     run(line)
     const r = rows[line]
     if (r.error) throw new CalcError(r.error === 'cycle' ? 'cycle' : 'ref')
+    if (dates[line]) return { v: dates[line], date: true }
     if (!r.value) throw new CalcError('ref')
-    return r.value
+    return { v: r.value, date: r.kind === 'date', days: r.kind === 'days' }
   }
-  const counts = (j: number) => rows[j].value !== null && !rows[j].excluded && !rows[j].intermediate && !rows[j].subtotal
+  const counts = (j: number) => rows[j].value !== null && !rows[j].kind && !rows[j].excluded && !rows[j].intermediate && !rows[j].subtotal
   const range = (from: number, to: number) => {
     if (from < 0 || to >= rows.length) throw new CalcError('ref')
     const out: Num[] = []
@@ -517,7 +628,9 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         }
         row.value = sum
       } else if (parsed[i].length) {
-        row.value = evaluate(parsed[i], { lookup, range, ans: ansFor(i), angle, active, calls })
+        const x = evaluate(parsed[i], { lookup, range, ans: ansFor(i), angle, active, calls })
+        if (x.date && parsed[i].length === 1 && parsed[i][0].t === 'date') dates[i] = x.v
+        else { row.value = x.v; row.kind = x.date ? 'date' : x.days ? 'days' : null }
       }
     } catch (e) {
       row.error = e instanceof CalcError ? e.code : 'math'

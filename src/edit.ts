@@ -5,7 +5,8 @@ export interface Edit { text: string; start: number; end: number }
 
 /**
  * Arabic words flip the visual order of the numbers after them ("rent - 10" would read "10 - rent").
- * An invisible left-to-right mark after the word keeps the sum in its written order.
+ * An invisible left-to-right mark after the word keeps the sum in its written order,
+ * and "3 آلاف و500" from reading as 500 thousand and 3.
  */
 export function keepOrder(text: string, caret: number, always = false): { text: string; caret: number } {
   let shift = 0, base = 0
@@ -13,7 +14,7 @@ export function keepOrder(text: string, caret: number, always = false): { text: 
     const at = base
     base += line.length + 1
     if (!always && !/[\d$٠-٩۰-۹]/.test(line)) return line
-    return line.replace(/[\u0600-\u06ff\u0750-\u077f]+(?=[ \t]*[^\u0600-\u06ff\u0750-\u077f\s\u200e])/g, (m, off: number) => {
+    return line.replace(/[\u0600-\u06ff\u0750-\u077f]+(?=[ \t]*(?:[^\u0600-\u06ff\u0750-\u077f\s\u200e]|و\u200e?[ \t]*[\d٠-٩۰-۹]))/g, (m, off: number) => {
       if (at + off + m.length <= caret) shift++
       return m + LRM
     })

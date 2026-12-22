@@ -87,3 +87,10 @@ test('a renamed function is followed wherever it is called', () => {
   expect(renameCalls('myربح(1) a1f(2) F (3) f', 'f', 'g')).toBe('myربح(1) a1f(2) g (3) f')
   expect(renameCalls('net  price(1)', 'net price', 'n')).toBe('net  price(1)'.replace('net  price', 'n'))
 })
+
+test('"3 thousand and 500" keeps its order in Arabic', () => {
+  const once = keepOrder('3 آلاف و500', 11)
+  expect(once).toEqual({ text: `3 آلاف${LRM} و${LRM}500`, caret: 13 })
+  expect(keepOrder(once.text, 13)).toEqual(once)
+  expect(keepOrder('قهوة وشاي 5', 0).text).toBe(`قهوة وشاي${LRM} 5`)
+})

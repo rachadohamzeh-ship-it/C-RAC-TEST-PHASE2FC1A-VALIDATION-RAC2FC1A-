@@ -1,5 +1,5 @@
 import { expect, test, describe } from 'vitest'
-import { checkFunction, compute, format, type Format } from '../src/engine'
+import { checkFunction, compute, format, formatDate, type Format } from '../src/engine'
 
 const F: Format = { decimals: 3, rounding: 'half', fixed: false, group: false }
 const C = [{ name: 'Half', value: '.5' }, { name: 'Quarter', value: '.25' }]
@@ -129,5 +129,49 @@ describe('functions of the user', () => {
     expect(check('x', 'x + Ans')).toEqual({ word: 'Ans' })
     for (const b of ['x *', '(', 'x = 3', 'x 3', 'margin(x)', 'x * ()']) expect(check('x', b), b).toEqual({ error: 'syntax' })
     expect(check('x', 'new(x)')).toEqual({ error: 'cycle' })
+  })
+})
+
+describe('written as people write', () => {
+  const day = 20809 // 22/12/2026
+  const run = (text: string, functions = [] as { name: string; params: string[]; body: string }[]) => {
+    const r = compute(text.split('\n'), new Set(), C, 'rad', functions, day)
+    return [...r.rows.map(x => x.error ? '!' + x.error : !x.value ? '' : x.kind === 'date' ? formatDate(x.value) : format(x.value, F) + (x.kind === 'days' ? 'd' : '')), format(r.total, F)]
+  }
+  const each = (list: Record<string, string>) => { for (const [s, want] of Object.entries(list)) expect(run(s)[0], s).toBe(want) }
+  test('percent of', () => each({
+    '15% of 490': '73.5', '15% من 490': '73.5', '١٥٪ من ٤٩٠': '73.5', 'خصم 15% من السعر 490': '73.5', '15% of (400 + 90)': '73.5', '200 + 15% of 490': '273.5', '15% of 490 + 10': '83.5',
+    '15% of': '0.15', '10% من السعر + 5': '5.1', '200 + 10% من البائع': '220', 'خصم من 5': '5', '10% of -50': '-5',
+  }))
+  test('thousands and millions', () => each({
+    '3k earnings / 5 people': '600', '3K * 2': '6000', '2M': '2000000', '1.5bn': '1500000000', '3 آلاف': '3000', '3 ألف + 1': '3001', '2.5 مليون': '2500000', '4 مليارات': '4000000000', '3 thousand': '3000',
+    '3 آلاف و500': '3500', '3 آلاف و\u200e 500': '3500', '2 مليون و300 ألف و50': '2300050', '12 ألفًا': '12000', '3k x 5': '15000', '10k%': '100',
+    '5m': '5', '5 k': '5', '5km': '5', '5 kg': '5', 'ألف مبروك 5': '5', 'max(3k, 2)': '3000', '3 آلاف و5 آلاف': '8000',
+  }))
+  test('a name of the note wins over a unit', () => expect(run('k = 7\n3k')[1]).toBe('21'))
+  test('dates', () => each({
+    '22/12/2026 + 43 days': '03/02/2027', '22/12/2026 + 43 يوم': '03/02/2027', '22/12/2026 + 43': '03/02/2027', '22/12/2026 - 2 weeks': '08/12/2026', '31/1/2026 + 1 month': '28/02/2026', '29/2/2024 + سنة': '28/02/2025',
+    '22/12/2026 + شهرين': '22/02/2027', '22/12/2026 + 3 أشهر + 5 أيام': '27/03/2027', '22/12/2026 + 2 * 3 أسابيع': '02/02/2027', '43 days + 22/12/2026': '03/02/2027', '15/1/2026 - 13 months': '15/12/2024',
+    '31/12/2026 - 22/12/2026': '9d', '22/12/2026 - 31/12/2026': '-9d', '31/12/2026 - 22/12/2026 + 1': '10d', '(31/12/2026 - 22/12/2026) * 50': '450', 'موعد التسليم: 22/12/2026 + 10 أيام': '01/01/2027',
+    'اليوم + 3 أيام': '25/12/2026', 'today + 1 week': '29/12/2026', '1/1/2027 - اليوم': '10d', 'باقي 1/1/2027 - اليوم': '10d', 'اليوم - 1/1/2026': '355d', '1/3/2024 - 28/2/2024': '2d',
+  }))
+  test('dates and words outside a sum stay text', () => each({
+    '22/12/2026': '', '22/12/2026: 26': '26', '22/12/2026 قهوة 5': '5', 'قهوة 5 22/12/2026': '5', '22/12/2026 5 + 3': '8', '22/12/2026 - إيجار 500': '-500', '31/2/2026 + 5': '5', '500 - 22/12/2026': '500',
+    'مصروف اليوم 50': '50', 'مصروف اليوم - 50': '-50', 'اليوم': '', 'today 5': '5', '3 أيام * 50': '150', '5 سنوات + 3 أشهر': '8', 'شهر 5': '5', '22/12/2026 -': '',
+  }))
+  test('dates of other lines, and totals', () => {
+    expect(run('البداية: 22/12/2026\n$1 + 10 أيام\n$2 - $1\n$3 * 50\n7')).toEqual(['', '01/01/2027', '10d', '500', '7', '507'])
+    expect(run('بداية = 22/12/2026\nمدة = 2\nبداية + مدة شهر\n$3 - بداية')).toEqual(['', '2', '22/02/2027', '62d', '2'])
+    expect(run('5\n22/12/2026 + 1\nمجموع فرعي\nsum($1, $2)')).toEqual(['5', '23/12/2026', '5', '5', '10'])
+  })
+  test('what makes no sense is an error', () => each({
+    '(22/12/2026 + 1) * 2': '!syntax', '22/12/2026 + 10%': '!syntax', '22/12/2026 + 1.5 days': '!math', '22/12/2026 + 9999999 days': '!math', 'round(22/12/2026 + 1)': '!syntax', '1/1/2026 + 2/1/2026': '!syntax',
+  }))
+  test('in functions of the user', () => {
+    const f = { name: 'تسليم', params: ['n'], body: 'اليوم + n يوم' }
+    expect(checkFunction(f, [], C)).toBe(null)
+    expect(checkFunction({ ...f, body: '15% من n + 3k' }, [], C)).toBe(null)
+    expect(run('عمولة(1000)', [{ name: 'عمولة', params: ['n'], body: '15% من n + 3k' }])[0]).toBe('3150')
+    expect(run('d(3)', [{ name: 'd', params: ['n'], body: '22/12/2026 + n weeks' }])[0]).toBe('12/01/2027')
   })
 })
