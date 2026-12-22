@@ -1,6 +1,7 @@
 import { expect, test } from 'vitest'
 import { cleanKeypads, readyKeypads } from '../src/keypads'
-import { convert, formula, GROUPS, UNITS, type Group } from '../src/units'
+import { BUILT_IN, cleanOwn, cleanQuotes } from '../src/rates'
+import { convert, formula, GROUPS, setRates, UNITS, type Group } from '../src/units'
 import { checkbox, move } from '../src/edit'
 import { compute } from '../src/engine'
 
@@ -11,7 +12,7 @@ test('only the favourite keypad is on by default', () => {
 test('stored keypads survive, damaged ones are dropped', () => {
   const mine = { ...readyKeypads()[1], id: 'abc', name: 'shop', on: true }
   const r = cleanKeypads([mine, { id: 'bad', keys: [1] }, { ...mine, id: 'evil', keys: Array(20).fill(['c:hack', null, null]) }])
-  expect(r.map(p => p.id)).toEqual(['abc', 'mine', 'numeric', 'math', 'units', 'ext', 'sci'])
+  expect(r.map(p => p.id)).toEqual(['abc', 'mine', 'numeric', 'math', 'units', 'ext', 'sci', 'base'])
   expect(r.filter(p => p.on).map(p => p.id)).toEqual(['abc'])
   expect(cleanKeypads([{ ...mine, on: false }]).filter(p => p.on).map(p => p.id)).toEqual(['mine'])
   expect(cleanKeypads(JSON.parse(JSON.stringify(readyKeypads())))).toEqual(readyKeypads())
@@ -75,4 +76,14 @@ test('every function key does something the engine knows', () => {
     const row = compute([c.slice(2) + '1, 1)'], new Set(), []).rows[0]
     expect(row.spans.some(s => s.kind === 'fn'), c).toBe(true)
   }
+})
+
+test('exchange rates', () => {
+  setRates({ USD: '1', LBP: '89500', EUR: '0.8' })
+  expect(convert('100', 'currency', 'USD', 'LBP')).toBe('8950000')
+  expect(convert('8', 'currency', 'EUR', 'USD')).toBe('10')
+  expect(compute([formula('8', 'currency', 'EUR', 'LBP')], new Set(), []).total.toFixed()).toBe('895000')
+  expect(cleanQuotes(BUILT_IN)).toEqual(BUILT_IN)
+  for (const bad of [null, {}, { date: '2026-12-22', rates: { LBP: '1' } }, { date: 'x', rates: BUILT_IN.rates }, { ...BUILT_IN, rates: { ...BUILT_IN.rates, LBP: '0' } }]) expect(cleanQuotes(bad)).toBe(null)
+  expect(cleanOwn({ LBP: 89500, USD: 2, XXX: 1, EUR: 'a' })).toEqual({ LBP: '89500' })
 })

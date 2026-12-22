@@ -15,7 +15,7 @@ export interface Keypad {
 }
 export const COMMANDS = ['enter', 'back', 'clear', 'delline', 'undo', 'redo', 'copy', 'paste', 'left', 'right', 'home', 'end', 'selleft', 'selright', 'space', 'date', 'check', 'paren', 'subtotal', 'template'] as const
 export type Command = typeof COMMANDS[number]
-export const READY = ['mine', 'numeric', 'math', 'units', 'ext', 'sci'] as const
+export const READY = ['mine', 'numeric', 'math', 'units', 'ext', 'sci', 'base'] as const
 export type ReadyId = typeof READY[number]
 
 const k = (tap: Code, up: Code = null, down: Code = null): KeyDef => [tap, up, down]
@@ -48,16 +48,22 @@ export const readyKeypads = (): Keypad[] => [
   { id: 'sci', name: '', kind: 'keys', on: false, split: 3, keys: [
     k('t::', 't:time(', 't:hours('), k('t:if(', 't: > ', 't: < '), k('t:e', 't:exp(', 't:ln('), BACK, ENTER,
     k('t:loan(', 't:compound('), k('t:!', 't:nPr(', 't:nCr('), k('t:%'), k('t:('), k('t:)'),
-    k('t:median(', 't:stdev(', 't:stdevp('), k('t:gcd('), k('t:lcm('), k('t:, '), k('t:°', 't:deg(', 't:rad('),
+    k('t:median(', 't:stdev(', 't:stdevp('), k('t:gcd(', 't:lcm('), k('t:x', 't: = ', 't:^2'), k('t:, '), k('t:°', 't:deg(', 't:rad('),
     k('t:root(', 't:log('), k('t:cot(', 't:sec(', 't:csc('), k('t:asinh(', 't:acosh(', 't:atanh('), LEFT, RIGHT,
+  ] },
+  { id: 'base', name: '', kind: 'keys', on: false, split: 3, keys: [
+    k('t:7', 't:A'), k('t:8', 't:B'), k('t:9', 't:C'), BACK, ENTER,
+    k('t:4', 't:D'), k('t:5', 't:E'), k('t:6', 't:F'), k('t: AND '), k('t: OR '),
+    k('t:1'), k('t:2'), k('t:3'), k('t: XOR '), k('t:NOT '),
+    k('t:0x'), k('t:0', 'c:left', 'c:right'), k('t:0b'), k('t:hex(', 't:bin('), k('t: << ', 't: >> '),
   ] },
 ]
 
 /** Everything the key editor offers besides commands and the user's own entries. */
 export const TEXT_CHOICES = {
   numbers: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '00', '000', '.'].map(x => 't:' + x),
-  symbols: ['o:+', 'o:-', 'o:*', 'o:/', 't:%', 't:^', 't:^2', 't:^3', 't:!', 't:(', 't:)', 't:, ', 't: = ', 't: mod ', 't:$', 't:Ans', 't:@ ', 't:: ', 't::', 't: ; ', 't: > ', 't: < ', 't:°', 't:e'],
-  functions: ['sum', 'avg', 'min', 'max', 'round', 'rup', 'rdown', 'rhup', 'ceil', 'floor', 'abs', '√', 'cbrt', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh', 'log', 'log2', 'ln', 'exp', 'root', 'gcd', 'lcm', 'median', 'stdev', 'stdevp', 'var', 'if', 'loan', 'compound', 'hours', 'time', 'cot', 'sec', 'csc', 'asinh', 'acosh', 'atanh', 'deg', 'rad', 'nPr', 'nCr', 'lkm_kml'].map(x => `t:${x}(`).map(c => c === 't:√(' ? 't:√' : c).concat('t:π'),
+  symbols: ['o:+', 'o:-', 'o:*', 'o:/', 't:%', 't:^', 't:^2', 't:^3', 't:!', 't:(', 't:)', 't:, ', 't: = ', 't: mod ', 't:$', 't:Ans', 't:@ ', 't:: ', 't::', 't: ; ', 't: > ', 't: < ', 't:°', 't:e', 't:x', 't:0x', 't:0b', 't: AND ', 't: OR ', 't: XOR ', 't:NOT ', 't: << ', 't: >> '],
+  functions: ['sum', 'avg', 'min', 'max', 'round', 'rup', 'rdown', 'rhup', 'ceil', 'floor', 'abs', '√', 'cbrt', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh', 'log', 'log2', 'ln', 'exp', 'root', 'gcd', 'lcm', 'median', 'stdev', 'stdevp', 'var', 'hex', 'bin', 'if', 'loan', 'compound', 'hours', 'time', 'cot', 'sec', 'csc', 'asinh', 'acosh', 'atanh', 'deg', 'rad', 'nPr', 'nCr', 'lkm_kml'].map(x => `t:${x}(`).map(c => c === 't:√(' ? 't:√' : c).concat('t:π'),
 }
 
 const isCode = (c: unknown): c is Code => c === null || (typeof c === 'string' && (/^[tox]:[^]+$/.test(c) || (COMMANDS as readonly string[]).includes(c.replace(/^c:/, '')) && c.startsWith('c:')))

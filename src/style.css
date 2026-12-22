@@ -144,3 +144,6 @@ body:has(#print)>:not(#print){display:none!important}#print{display:block;font-s
 #print td:first-child{width:1%;color:#777;font-size:9pt;white-space:nowrap}#print td:last-child{text-align:right;font-weight:600;width:34%}
 #print .skip td{color:#888}#print .sub td{border-top:1pt solid #000}#print .sum td{border-top:1.5pt solid #000;border-bottom:0;font-size:14pt;font-weight:700}
 }
+
+.quotes{display:flex;align-items:center;gap:8px;padding:0 16px 4px;font-size:14px}.quotes[hidden]{display:none}.quotes span{flex:1}.quotes button{min-height:44px;padding:0 12px;color:var(--ref);font-weight:600}
+#r-code{display:block;width:100%;min-height:46px;margin-top:6px;padding:0 12px;border:1px solid var(--soft);border-radius:8px;background:var(--bg);color:inherit;font:inherit}

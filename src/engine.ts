@@ -1,6 +1,7 @@
 // Calculation engine: turns the lines of a note into results. No DOM access.
 import Decimal from 'decimal.js'
-import { CENTS, CLOCK, CLOCK_PAIRS, CLOCK_SHORT, DURING, EVERY, FRACTIONS, HALF_DAY, NUMBERS, OF, ON, OPERATORS, PAIRS, PER, PERCENT, PERIODS, plain, SCALES, SHORT_SCALES, SHY, SPAN, TILL, TODAY, UNITS, type Unit } from './words'
+import type { Rates } from './rates'
+import { BASES, CENTS, CLOCK, CLOCK_PAIRS, CLOCK_SHORT, CURRENCIES, CURRENCY_PAIRS, DURING, EVERY, FRACTIONS, HALF_DAY, INTO, NUMBERS, OF, ON, OPERATORS, PAIRS, PER, PERCENT, PERIODS, plain, SCALES, SHORT_SCALES, SHY, SPAN, TILL, TODAY, UNITS, UNKNOWN, type Unit } from './words'
 
 const D = Decimal.clone({ precision: 34, maxE: 5000, minE: -5000 })
 export type Num = Decimal
@@ -8,13 +9,13 @@ export type Num = Decimal
 export type Rounding = 'half' | 'down' | 'up' | 'even'
 export type Angle = 'rad' | 'deg'
 export interface Format { decimals: number; rounding: Rounding; fixed: boolean; group: boolean }
-export type ErrorCode = 'syntax' | 'ref' | 'cycle' | 'math'
+export type ErrorCode = 'syntax' | 'ref' | 'cycle' | 'math' | 'many' | 'none' | 'any' | 'lost'
 export type SpanKind = 'num' | 'op' | 'ref' | 'name' | 'fn' | 'text' | 'comment' | 'subtotal' | 'box'
 export interface Span { start: number; end: number; kind: SpanKind }
 export interface Row {
   value: Num | null
   /** a date, as days since 1970; a number of days between two dates; a time, in seconds. None is added to plain numbers in totals */
-  kind: 'date' | 'days' | 'time' | null
+  kind: 'date' | 'days' | 'time' | 'roots' | null
   error: ErrorCode | null
   subtotal: boolean
   excluded: boolean
@@ -23,6 +24,14 @@ export interface Row {
   /** unticked checkbox: not calculated */
   skipped: boolean
   spans: Span[]
+  /** what the letter of an equation can be; `more`: found by searching, so there may be others */
+  solution: { name: string; roots: Num[]; more: boolean } | null
+  /** currency it was converted to */
+  currency: string | null
+  /** to be written in this base */
+  base: number | null
+  /** the line works with binary or hexadecimal numbers */
+  digital: boolean
   /** the sum as it was understood, when it was written in words */
   read: string | null
 }
@@ -39,6 +48,12 @@ interface Token {
   unit?: Unit
   /** "3 hours": seconds in one of what is counted */
   clock?: number
+  /** "100 USD" */
+  cur?: string
+  /** what "to" converts to: a currency or a base; `soft`: "300 بالدولار" may only name the currency */
+  into?: { cur?: string; base?: number; soft?: boolean }
+  /** written in binary or hexadecimal */
+  digital?: boolean
   /** written as a word: "زائد", "خمسة" */
   said?: boolean
   /** a number that is just as well an ordinary word */
@@ -168,7 +183,8 @@ const FUNCTIONS: Record<string, Fn> = {
   median: a => { const s = [...some(a)].sort((x, y) => x.cmp(y)), m = s.length >> 1; return s.length % 2 ? s[m] : s[m - 1].add(s[m]).div(2) },
   stdev: a => variance(a, 1).sqrt(), stdevp: a => variance(a, 0).sqrt(), var: a => variance(a, 1),
   loan, compound,
-  // these three are worked out in evaluate()
+  // these are worked out in evaluate()
+  hex: a => some(a)[0], bin: a => some(a)[0],
   if: a => some(a)[0], hours: a => some(a)[0], time: a => some(a)[0],
   min: a => D.min(...some(a)),
   max: a => D.max(...some(a)),
@@ -192,6 +208,8 @@ const NUM_GROUPED = /\d{1,3}(?:,\d{3})+(?!\d)(?:\.\d+)?/y
 /** 2:30 or 2:30:15; "110: 5" and "5:500" are labels */
 const TIME = /(?<![\d.:])(\d{1,4}):([0-5]\d)(?::([0-5]\d))?(?!:?\d|\.\d)/y
 const TIMES = new RegExp(TIME.source, 'g')
+const DIGITAL = /0x[\da-f]+(?![\p{L}\p{N}])|0b[01]+(?![\p{L}\p{N}])/iuy
+const BITS = /<<|>>|&/y
 const SCIENTIFIC = /(?:\d+\.?\d*|\.\d+)[eE][+-]?\d{1,4}(?![\p{L}\d.])/uy
 const COMPARE = /[<>=!]=|<>|[<>=≤≥≠]/y
 const POWERS = '⁰¹²³⁴⁵⁶⁷⁸⁹', RAISED = /⁻?[⁰¹²³⁴-⁹]+/y
@@ -229,6 +247,13 @@ class Names {
     const k = key(name)
     this.map.set(k, target)
     this.longest = Math.max(this.longest, k.split(' ').length)
+  }
+  plus(name: string, target: Target): Names {
+    const n = new Names()
+    n.map = new Map(this.map)
+    n.longest = this.longest
+    n.set(name, target)
+    return n
   }
   /** Longest known name that starts at `at`. */
   match(s: string, at: number): { end: number; target: Target } | null {
@@ -382,6 +407,30 @@ function clockAt(s: string, at: number, names: Names): { value: Num; end: number
   }
   return parts > 1 ? { value: tidy(value), end } : null
 }
+/** Reads "دولار", "ليرة تركية", "USD". `any`: also "try" in small letters, which is a word elsewhere. */
+function currencyAt(s: string, at: number, names: Names, any = false): { cur: string; end: number } | null {
+  const sign = CURRENCIES.get(s[at] ?? '')
+  if (sign && !/[\p{L}$]/u.test(s[at])) return { cur: sign, end: at + 1 }
+  const one = wordAt(s, at, names)
+  if (!one) return null
+  const bare = (w: string) => w.startsWith('ال') ? w.slice(2) : w
+  const two = wordAt(s, skip(s, one.end), names), pair = two && CURRENCY_PAIRS.get(bare(one.w) + '+' + bare(two.w))
+  if (pair) return { cur: pair, end: two!.end }
+  const code = any ? one.raw.toUpperCase() : one.raw
+  const cur = CURRENCIES.get(bare(one.w)) ?? (/^[A-Z]{3}$/.test(code) && CODE.has(code) ? code : undefined)
+  return cur ? { cur, end: one.end } : null
+}
+/** Reads "إلى ليرة", "بالليرة", "to hex" */
+function intoAt(s: string, at: number, names: Names): { into: NonNullable<Token['into']>; end: number } | null {
+  const word = wordAt(s, at, names)
+  if (!word) return null
+  const joined = word.w.startsWith('بال'), from = joined ? at + word.raw.indexOf('ا') : INTO.has(word.w) ? skip(s, word.end) : -1
+  if (from < 0) return null
+  const to = joined ? null : wordAt(s, from, names), base = BASES.get(joined ? word.w.slice(3) : to?.w.replace(/^ال/, '') ?? '')
+  if (base) return { into: { base }, end: joined ? word.end : to!.end }
+  const cur = currencyAt(s, from, names, !joined)
+  return cur && { into: { cur: cur.cur, soft: joined || word.w === 'in' }, end: cur.end }
+}
 /** Reads "8:30", "5:15 pm" */
 function timeAt(s: string, at: number, names: Names): { value: Num; end: number } | null {
   const m = exec(TIME, s, at)
@@ -434,6 +483,7 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
     if (tokens.at(-1)?.op === 'till') { tokens.pop(); spans.at(-1)!.kind = 'text'; gap = true }
     const clock = clockAt(s, i, names)
     if (clock) { add({ t: 'time', value: clock.value }, clock.end, 'num'); continue }
+    if ((m = exec(DIGITAL, s, i))) { add({ t: 'num', value: new D(BigInt(m[0]).toString()), digital: true }, i + m[0].length, 'num'); continue }
     if ((m = exec(SCIENTIFIC, s, i))) { add({ t: 'num', value: new D(m[0]) }, i + m[0].length, 'num'); continue }
     const before = tokens.at(-1), touching = !!before && !gap && before.end === i && (isValue(before) || before.op === ')')
     if (touching && (m = exec(RAISED, s, i))) {
@@ -485,6 +535,15 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
     }
     if ((m = exec(WORD, s, i))) {
       const w = m[0].toLowerCase(), end = i + m[0].length, bare = plain(w), last = tokens.at(-1), unit = UNITS.get(bare)
+      const after = !!last && !gap && (isValue(last) || last.op === ')')
+      if (after && /^(AND|OR|XOR)$/.test(m[0])) { add({ t: 'op', op: m[0], digital: true }, end, 'op'); continue }
+      if (m[0] === 'NOT' && /^\s*[\d(]/.test(s.slice(end))) { add({ t: 'op', op: 'NOT', digital: true }, end, 'op'); continue }
+      if (tokens.some(isValue)) {
+        const to = intoAt(s, i, names)
+        if (to) { add({ t: 'op', op: 'to', into: to.into }, to.end, 'op'); continue }
+      }
+      const money = !!last && !gap && !last.unit && !last.clock && !last.cur && (last.t === 'num' || last.t === 'ref' || last.t === 'name' || last.op === ')') && currencyAt(s, i, names)
+      if (money) { last!.cur = money.cur; text(money.end); continue }
       if (TILL.has(bare) && last?.t === 'time' && !gap) { add({ t: 'op', op: 'till' }, end, 'op'); continue }
       const clock = CLOCK.get(bare)
       if (clock && last && !gap && !last.unit && !last.clock && !/^\s*\(/.test(s.slice(end)) && (last.t === 'num' || last.t === 'ref' || last.t === 'name')) { last.clock = clock; last.end = end; text(end); continue }
@@ -544,6 +603,11 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
     }
     const c = s[i]
     if (c === '√') { add({ t: 'fn', fn: 'sqrt' }, i + 1, 'fn'); continue }
+    if (touching || (before && !gap && (isValue(before) || before.op === ')'))) {
+      const money = /[€£¥]/.test(c) && !before!.cur && currencyAt(s, i, names)
+      if (money) { before!.cur = money.cur; text(money.end); continue }
+      if ((m = exec(BITS, s, i))) { add({ t: 'op', op: m[0] === '&' ? 'AND' : m[0], digital: true }, i + m[0].length, 'op'); continue }
+    }
     if (ifs.includes(true) && (m = exec(COMPARE, s, i))) {
       add({ t: 'op', op: COMPARISONS[m[0]] }, i + m[0].length, 'op'); continue
     }
@@ -565,7 +629,14 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
     text(i + (s.codePointAt(i)! > 0xffff ? 2 : 1))
   }
   if (tokens.at(-1)?.op === 'till') { tokens.pop(); [...spans].reverse().find(x => x.kind === 'op')!.kind = 'text' }
-  return settleWords(settleSaid(tokens, spans, every), spans)
+  // Only the end of a sum can say what to convert it to
+  const done = tokens.filter((t, k) => {
+    if (t.op !== 'to' || !tokens[k + 1] || tokens[k + 1].op === '=') return true
+    spans.find(x => x.start === t.start)!.kind = 'text'
+    tokens[k + 1].gap = true
+    return false
+  })
+  return settleWords(settleSaid(done, spans, every), spans)
 }
 
 /** Decides which of the words in a line are part of the sum; the others become text. */
@@ -649,7 +720,8 @@ function settleWords(tokens: Token[], spans: Span[]): { tokens: Token[]; spans: 
 }
 
 const COMPARISONS: Record<string, string> = { '<': '<', '>': '>', '<=': '<=', '>=': '>=', '≤': '<=', '≥': '>=', '=': '==', '==': '==', '!=': '!=', '<>': '!=', '≠': '!=' }
-const HANGING = ['+', '-', '*', '/', '^', 'mod', ',', '<', '>', '<=', '>=', '==', '!=']
+const HANGING = ['+', '-', '*', '/', '^', 'mod', ',', '<', '>', '<=', '>=', '==', '!=', 'AND', 'OR', 'XOR', 'NOT', '<<', '>>']
+const CODE = new Set('USD LBP EUR SAR AED EGP JOD KWD QAR BHD OMR IQD TRY GBP CAD AUD CHF SEK NOK DKK JPY CNY INR RUB BRL MAD DZD TND LYD SDG YER IRR'.split(' '))
 const isValue = (t: Token) => t.t !== 'op'
 
 /** What is left to evaluate once "=" and half-typed endings are dropped. */
@@ -659,7 +731,7 @@ function trimTokens(tokens: Token[]): Token[] {
   const eq = t.findIndex(x => x.op === '=')
   if (eq >= 0) t = t.slice(0, eq)
   let end = t.length
-  while (end && ['+', '-', '*', '/', '^', 'mod', '(', ','].includes(t[end - 1].op ?? '')) end--
+  while (end && [...HANGING, '('].includes(t[end - 1].op ?? '')) end--
   while (end && t[end - 1].t === 'fn') end--
   while (end && [...HANGING, '('].includes(t[end - 1].op ?? '')) end--
   // The bracket of a sum still being typed is already closed: "5 * (3 + )" counts as 5 * (3), "sqrt()" has no result yet
@@ -680,6 +752,7 @@ interface Env {
   range(from: number, to: number): { all: Num[]; time: boolean }
   ans(): Val
   angle: Angle
+  rates: Rates
   /** user functions being worked out, to notice one that calls itself */
   active: Set<Compiled>
   /** calls made so far: functions built on each other can multiply without end */
@@ -689,7 +762,7 @@ interface Env {
 }
 
 /** A number, a date (days since 1970), a number of days or a time (seconds). `pct`, `unit` and `clock` tell how it was written. */
-interface Val { v: Num; date?: boolean; days?: boolean; time?: boolean; clock?: number; pct?: boolean; unit?: Unit }
+interface Val { v: Num; date?: boolean; days?: boolean; time?: boolean; clock?: number; cur?: string; /** the currency of one side of a product */ weak?: boolean; /** converted, so the result names its currency */ shown?: boolean; base?: number; pct?: boolean; unit?: Unit }
 
 export interface UserFunction { name: string; params: string[]; body: string }
 interface Compiled { params: string[]; tokens(): Token[] }
@@ -724,7 +797,7 @@ export function checkFunction(f: UserFunction, functions: UserFunction[], consta
   const own = ownNames([...functions, f], constants), one = new D(1)
   try {
     evaluate(tokenize(`${normalize(f.name)}(${f.params.map(() => 1).join()})`, 0, new Names(), own, today()).tokens,
-      { lookup: () => ({ v: one }), range: () => ({ all: [one], time: false }), ans: () => ({ v: one }), angle: 'rad', active: new Set(), calls: { n: 0 } })
+      { lookup: () => ({ v: one }), range: () => ({ all: [one], time: false }), ans: () => ({ v: one }), angle: 'rad', rates: {}, active: new Set(), calls: { n: 0 } })
   } catch (e) {
     if (e instanceof UnknownWord) return { word: e.word }
     if (e instanceof CalcError && (e.code === 'syntax' || e.code === 'cycle')) return { error: e.code }
@@ -733,7 +806,7 @@ export function checkFunction(f: UserFunction, functions: UserFunction[], consta
 }
 
 function evaluate(tokens: Token[], env: Env): Val {
-  const { lookup, range, ans, angle, active, calls, params } = env
+  const { lookup, range, ans, angle, rates, active, calls, params } = env
   let p = 0
   const peek = () => tokens[p]?.op
   const eat = (op: string) => peek() === op ? (p++, true) : false
@@ -741,18 +814,39 @@ function evaluate(tokens: Token[], env: Env): Val {
   /** Only adding and subtracting make sense for a date; a time can also be multiplied and divided. */
   const number = (x: Val): Num => { if (x.date || x.time) throw new CalcError('syntax'); return x.v }
   const seconds = (x: Val): Num => { if (x.time) return x.v; if (!x.clock) throw new CalcError('syntax'); return x.v.mul(x.clock) }
+  const exchange = (v: Num, from: string, to: string): Num => {
+    if (from === to) return v
+    if (!rates[from] || !rates[to]) throw new CalcError('math')
+    return tidy(v.mul(rates[to]).div(rates[from]))
+  }
+  const foreign = (a: Val, b: Val) => !!a.cur && !!b.cur && !a.weak && !b.weak && a.cur !== b.cur
   const product = (a: Val, b: Val): Val => {
     if (a.date || b.date || (a.time && b.time)) throw new CalcError('syntax')
-    return { v: tidy(a.v.mul(b.v)), time: a.time || b.time, unit: a.unit ?? b.unit, clock: a.clock ?? b.clock }
+    return { v: tidy(a.v.mul(b.v)), time: a.time || b.time, unit: a.unit ?? b.unit, clock: a.clock ?? b.clock, ...(a.cur && b.cur && a.cur !== b.cur ? {} : { cur: a.cur ?? b.cur, weak: true }) }
   }
   /** Brings two values that are compared or added to the same measure. */
   const sameKind = (a: Val, b: Val): { a: Num; b: Num; time: boolean } => {
+    if (foreign(a, b)) return { a: number(a), b: exchange(number(b), b.cur!, a.cur!), time: false }
     if (a.date && b.date) return { a: a.v, b: b.v, time: false }
     const time = !!(a.time || b.time || (a.clock && b.clock && a.clock !== b.clock))
     return time ? { a: seconds(a), b: seconds(b), time } : { a: number(a), b: number(b), time }
   }
 
-  function add(): Val {
+  /** OR, XOR, AND, shifts; then + and - */
+  const LEVELS = [['OR'], ['XOR'], ['AND'], ['<<', '>>']]
+  const whole = (x: Val) => { const v = number(x); if (!v.isInteger() || v.abs().gte('1e60')) throw new CalcError('math'); return BigInt(v.toFixed()) }
+  function add(level = 0): Val {
+    if (level === LEVELS.length) return sum()
+    let left = add(level + 1)
+    for (;;) {
+      const op = LEVELS[level].find(eat)
+      if (!op) return left
+      const a = whole(left), b = whole(add(level + 1))
+      if (op.length === 2 && op !== 'OR' && (b < 0n || b > 128n)) throw new CalcError('math')
+      left = { v: new D((op === 'OR' ? a | b : op === 'XOR' ? a ^ b : op === 'AND' ? a & b : op === '<<' ? a << b : a >> b).toString()) }
+    }
+  }
+  function sum(): Val {
     let left = mul()
     for (;;) {
       const sign = eat('+') ? 1 : eat('-') ? -1 : 0
@@ -768,7 +862,8 @@ function evaluate(tokens: Token[], env: Env): Val {
       } else {
         // 200 + 10% = 220
         const x = r.pct ? { a: left.v, b: left.v.mul(r.v), time: !!left.time } : sameKind(left, r)
-        left = { v: tidy(sign > 0 ? x.a.add(x.b) : x.a.sub(x.b)), days: left.days || r.days, time: x.time, clock: x.time ? undefined : r.pct || left.clock === r.clock ? left.clock : undefined }
+        left = { v: tidy(sign > 0 ? x.a.add(x.b) : x.a.sub(x.b)), days: left.days || r.days, time: x.time, clock: x.time ? undefined : r.pct || left.clock === r.clock ? left.clock : undefined,
+          ...(left.cur && r.cur && left.cur !== r.cur && !foreign(left, r) ? {} : { cur: left.cur ?? r.cur, weak: left.weak || r.weak, shown: left.shown || r.shown || foreign(left, r) }) }
       }
     }
   }
@@ -783,7 +878,7 @@ function evaluate(tokens: Token[], env: Env): Val {
       // 2:30 / 0:30 = 5, but 2:30 / 2 = 1:15
       const both = left.time && (r.time || !!r.clock), a = both ? left.v : left.time ? left.v : number(left), b = both ? seconds(r) : number(r)
       if (left.time && !both && op === 'mod') throw new CalcError('syntax')
-      left = { v: tidy(op === '/' ? a.div(b) : a.mod(b)), time: left.time && (!both || op === 'mod'), unit: left.unit ?? r.unit, clock: both ? undefined : left.clock }
+      left = { v: tidy(op === '/' ? a.div(b) : a.mod(b)), time: left.time && (!both || op === 'mod'), unit: left.unit ?? r.unit, clock: both ? undefined : left.clock, ...(!r.cur && op === '/' ? { cur: left.cur, weak: true } : {}) }
     }
   }
   // "10Half" and "2(3+4)" multiply, and bind tighter than "/"
@@ -798,6 +893,7 @@ function evaluate(tokens: Token[], env: Env): Val {
   function unary(): Val {
     if (eat('-')) { const r = unary(); if (r.date) throw new CalcError('syntax'); return { ...r, v: r.v.neg() } }
     if (eat('+')) return unary()
+    if (eat('NOT')) return { v: new D((~whole(unary())).toString()) }
     return power()
   }
   function power(): Val {
@@ -814,11 +910,11 @@ function evaluate(tokens: Token[], env: Env): Val {
   function primary(): Val {
     const t = tokens[p++]
     if (!t) throw new CalcError('syntax')
-    if (t.t === 'num') return { v: t.value!, unit: t.unit, clock: t.clock }
+    if (t.t === 'num') return { v: t.value!, unit: t.unit, clock: t.clock, cur: t.cur }
     if (t.t === 'time') return { v: t.value!, time: true }
     if (t.t === 'date') return { v: t.value!, date: true }
-    if (t.t === 'ref') return { ...lookup(t.line!), unit: t.unit, clock: t.clock }
-    if (t.t === 'name') return { ...(t.param !== undefined ? params![t.param] : t.value ? { v: t.value } : lookup(t.line!)), unit: t.unit, clock: t.clock }
+    if (t.t === 'ref') return named(lookup(t.line!), t)
+    if (t.t === 'name') return named(t.param !== undefined ? params![t.param] : t.value ? { v: t.value } : lookup(t.line!), t)
     if (t.t === 'ans') return ans()
     if (t.t === 'fn') {
       // √16 works without brackets
@@ -837,6 +933,11 @@ function evaluate(tokens: Token[], env: Env): Val {
       do args.push(add()); while (eat(','))
       if (!eat(')') && p < tokens.length) throw new CalcError('syntax')
       if (t.user) return callUser(t.user, args.map(({ v, date, days, time }) => ({ v, date, days, time })))
+      if (t.fn === 'hex' || t.fn === 'bin') {
+        if (args.length !== 1) throw new CalcError('syntax')
+        whole(args[0])
+        return { v: args[0].v, base: t.fn === 'hex' ? 16 : 2 }
+      }
       if (t.fn === 'hours' || t.fn === 'time') {
         if (args.length !== 1) throw new CalcError('syntax')
         const x = args[0], inHours = x.time || x.clock ? tidy(seconds(x).div(3600)) : number(x)
@@ -849,7 +950,8 @@ function evaluate(tokens: Token[], env: Env): Val {
     if (t.op === '(') {
       const v = add()
       if (!eat(')') && p < tokens.length) throw new CalcError('syntax')
-      return v
+      const cur = tokens[p - 1]?.cur
+      return cur ? { ...v, cur, weak: false } : v
     }
     throw new CalcError('syntax')
   }
@@ -879,11 +981,101 @@ function evaluate(tokens: Token[], env: Env): Val {
     try { return evaluate(f.tokens(), { ...env, params: args }) } finally { active.delete(f) }
   }
 
-  const v = add()
+  /** "$1 USD": the word says what the number is, unless the line it comes from knows better */
+  function named(x: Val, t: Token): Val {
+    return { ...x, unit: t.unit, clock: t.clock, ...(t.cur && !(x.cur && x.shown) ? { cur: t.cur, weak: false } : {}) }
+  }
+
+  let v = add()
+  const into = tokens[p]?.into
+  if (into) {
+    p++
+    if (into.base) { whole(v); v = { v: v.v, base: into.base } } else if (v.cur && !v.date && !v.time) v = { v: exchange(v.v, v.cur, into.cur!), cur: into.cur, shown: true }
+    else if (into.soft && !v.date && !v.time) v = { ...v, cur: into.cur }
+    else throw new CalcError('syntax')
+  }
   if (p < tokens.length) throw new CalcError('syntax')
   if (!v.v.isFinite()) throw new CalcError('math')
   return v
 }
+
+type Solution = { roots: Num[]; more: boolean }
+/** Where to look for a change of sign: densely near zero, then further and further apart. */
+const PLACES = (() => {
+  const up = [.01, .05, .2]
+  for (let x = .5; x <= 20; x += .5) up.push(x)
+  for (let x = 25; x < 1e7; x *= 1.3) up.push(Math.round(x))
+  return up
+})()
+const MOST_ROOTS = 6
+/** Finds the numbers for which f is zero. */
+function solve(f: (x: Num) => Num): Solution {
+  /** null where there is no answer, such as 1/x at 0 */
+  const at = (x: Num): Num | null => { try { return f(x) } catch (e) { if (e instanceof CalcError && e.code === 'math') return null; throw e } }
+  const zero = (y: Num) => y.abs().lt('1e-27')
+  // up to x²: worked out exactly
+  const c = at(new D(0)), p = at(new D(1)), n = at(new D(-1))
+  if (c && p && n) {
+    const a = tidy(p.add(n).div(2).sub(c)), b = tidy(p.sub(n).div(2))
+    const same = [2, 3, 7.5, -4, 41].every(k => { const y = at(new D(k)), q = a.mul(k).add(b).mul(k).add(c); return y && y.sub(q).abs().lte(y.abs().add(1).mul('1e-24')) })
+    if (same) {
+      if (zero(a)) {
+        if (zero(b)) throw new CalcError(zero(c) ? 'any' : 'none')
+        return { roots: [tidy(c.neg().div(b))], more: false }
+      }
+      const d = tidy(b.mul(b).sub(a.mul(c).mul(4)))
+      if (d.isNeg() && !d.isZero()) throw new CalcError('none')
+      const r = [1, -1].map(s => tidy(b.neg().add(d.sqrt().mul(s)).div(a.mul(2))))
+      return { roots: r[0].eq(r[1]) ? [r[0]] : r.sort((x, y) => y.cmp(x)), more: false }
+    }
+  }
+  type Point = { x: Num; y: Num }
+  const roots: Num[] = []
+  /** The zero between two points of opposite sign, or null at a gap, as in 1/x. */
+  const between = (a: Point, b: Point): Num | null => {
+    const size = a.y.abs().add(b.y.abs()).add(1)
+    const halve = (times: number): Num | null | undefined => {
+      for (let i = 0; i < times; i++) {
+        const x = a.x.add(b.x).div(2), y = at(x)
+        if (!y || y.abs().gt(size.mul(1000))) return null
+        if (zero(y)) return x
+        if (y.isNeg() === a.y.isNeg()) a = { x, y }; else b = { x, y }
+      }
+      return undefined
+    }
+    const early = halve(6)
+    if (early !== undefined) return early
+    // close enough for straight lines, which get there in a few steps
+    let p = a, q = b
+    for (let i = 0; i < 12 && !q.y.eq(p.y); i++) {
+      const x = q.x.sub(q.y.mul(q.x.sub(p.x)).div(q.y.sub(p.y)))
+      if (x.lt(D.min(a.x, b.x)) || x.gt(D.max(a.x, b.x))) break
+      const y = at(x)
+      if (!y) break
+      if (zero(y)) return x
+      p = q; q = { x, y }
+    }
+    const late = halve(100)
+    return late !== undefined ? late : a.y.abs().lt(size.mul('1e-15')) ? a.x : null
+  }
+  // both ways from zero, so that the nearest are found first
+  const start = c && { x: new D(0), y: c }, last: (Point | null)[] = [start, start]
+  if (c && zero(c)) { roots.push(new D(0)); last.fill(null) }
+  for (const place of PLACES) {
+    if (roots.length >= MOST_ROOTS) break
+    for (const side of [0, 1]) {
+      const x = new D(side ? -place : place), y = at(x), before = last[side]
+      last[side] = y && { x, y }
+      if (y && zero(y)) { roots.push(x); last[side] = null; continue }
+      const r = y && before && y.isNeg() !== before.y.isNeg() && between(before, { x, y })
+      if (r) roots.push(tidy(r.toSignificantDigits(24)))
+    }
+  }
+  if (!roots.length) throw new CalcError('lost')
+  return { roots: roots.sort((x, y) => x.abs().cmp(y.abs()) || y.cmp(x)).slice(0, MOST_ROOTS), more: true }
+}
+/** Searching takes a while, and a note is worked out again at every key. */
+const solved = new Map<string, Solution | CalcError>()
 
 export interface Constant { name: string; value: string }
 
@@ -905,13 +1097,14 @@ function constantNames(constants: Constant[]): Names {
   return names
 }
 
-export function compute(lines: string[], excluded: ReadonlySet<number>, constants: Constant[], angle: Angle = 'rad', functions: UserFunction[] = [], now = today()): Result {
+export function compute(lines: string[], excluded: ReadonlySet<number>, constants: Constant[], angle: Angle = 'rad', functions: UserFunction[] = [], now = today(), rates: Rates = {}): Result {
   const names = constantNames(constants), own = ownNames(functions, constants)
   const active = new Set<Compiled>(), calls = { n: 0 }
 
   const parsed: Token[][] = []
+  const equations: ({ name: string; left: Token[]; right: Token[]; key: string | null } | undefined)[] = []
   const rows: Row[] = lines.map((raw, i) => {
-    const row: Row = { value: null, kind: null, error: null, subtotal: false, excluded: excluded.has(i), intermediate: false, skipped: false, spans: [], read: null }
+    const row: Row = { value: null, kind: null, error: null, subtotal: false, excluded: excluded.has(i), intermediate: false, skipped: false, spans: [], solution: null, currency: null, base: null, digital: false, read: null }
     const full = normalize(raw)
     const cut = full.search(/;|\/\//)
     const s = cut < 0 ? full : full.slice(0, cut)
@@ -945,6 +1138,21 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         from = colon + 1
       }
       if (!row.intermediate) mark()
+      const unknown = s.includes('=', from) ? UNKNOWN.exec(s.slice(from)) : null
+      if (unknown && !names.match(s, from + unknown.index)) {
+        const r = tokenize(s, from, names.plus(unknown[0], { param: 0 }), own, now), eq = r.tokens.findIndex(t => t.op === '=')
+        const left = trimTokens(r.tokens.slice(0, Math.max(eq, 0))), right = trimTokens(r.tokens.slice(eq + 1))
+        const has = (x: Token[]) => x.some(t => t.param !== undefined)
+        // "x = 5" and "price x = 5" give a name to a number
+        if (eq > 0 && left.some(isValue) && right.some(isValue) && !r.tokens.slice(eq + 1).some(t => t.op === '=') && (has(right) || (has(left) && left.length > 1))) {
+          row.spans.push(...r.spans)
+          const plain = [...left, ...right].every(t => !t.user)
+          equations[i] = { name: unknown[0], left, right, key: plain ? angle + s.slice(from) : null }
+          if (cut >= 0) row.spans.push({ start: cut, end: raw.length, kind: 'comment' })
+          parsed.push([])
+          return row
+        }
+      }
       const a = ASSIGN.exec(s.slice(from))
       const rhs = a && tokenize(s, from + a[0].length, names, own, now)
       if (a && rhs!.tokens.some(isValue)) {
@@ -962,12 +1170,14 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
     if (cut >= 0) row.spans.push({ start: cut, end: raw.length, kind: 'comment' })
     parsed.push(tokens.some(isValue) ? tokens : [])
     row.read = readBack(tokens, s)
+    row.digital = tokens.some(t => t.digital || t.into?.base || t.fn === 'hex' || t.fn === 'bin')
     return row
   })
 
   const state = new Uint8Array(lines.length) // 0 new, 1 running, 2 done
   /** a line that is only a date shows no result, but can be referred to */
   const dates: (Num | undefined)[] = []
+  const money: Pick<Val, 'cur' | 'weak' | 'shown'>[] = []
   const lookup = (line: number): Val => {
     if (line < 0 || line >= rows.length) throw new CalcError('ref')
     if (state[line] === 1) throw new CalcError('cycle')
@@ -976,7 +1186,8 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
     if (r.error) throw new CalcError(r.error === 'cycle' ? 'cycle' : 'ref')
     if (dates[line]) return { v: dates[line], date: true }
     if (!r.value) throw new CalcError('ref')
-    return { v: r.value, date: r.kind === 'date', days: r.kind === 'days', time: r.kind === 'time' }
+    if (r.solution && r.solution.roots.length > 1) throw new CalcError('many')
+    return { v: r.value, date: r.kind === 'date', days: r.kind === 'days', time: r.kind === 'time', ...money[line] }
   }
   const counts = (j: number, time = false) => rows[j].value !== null && rows[j].kind === (time ? 'time' : null) && !rows[j].excluded && !rows[j].intermediate && !rows[j].subtotal
   /** Plain numbers among these lines, or the times if there are no numbers. */
@@ -1019,8 +1230,28 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         const { all, time } = counted(above)
         row.value = add(all)
         if (time) row.kind = 'time'
+      } else if (equations[i]) {
+        const { name, left, right, key } = equations[i]
+        // the same letters mean something else once another line changes
+        const known = [...left, ...right].map(t => t.t === 'ans' ? ansFor(i)().v : t.line !== undefined ? lookup(t.line).v : t.value).join()
+        const id = key === null ? null : `${key}|${known}`
+        let found = id === null ? undefined : solved.get(id)
+        if (!found) {
+          const env = { lookup, range, ans: ansFor(i), angle, rates, active }
+          const side = (tokens: Token[], v: Num) => { const x = evaluate(tokens, { ...env, calls: { n: 0 }, params: [{ v }] }); if (x.date || x.time) throw new CalcError('syntax'); return x.v }
+          try { found = solve(v => side(left, v).sub(side(right, v))) } catch (e) { if (!(e instanceof CalcError)) throw e; found = e }
+          if (solved.size > 200) solved.clear()
+          if (id !== null) solved.set(id, found)
+        }
+        if (found instanceof CalcError) throw found
+        row.solution = { name, ...found }
+        row.value = found.roots[0]
+        row.kind = 'roots'
       } else if (parsed[i].length) {
-        const x = evaluate(parsed[i], { lookup, range, ans: ansFor(i), angle, active, calls })
+        const x = evaluate(parsed[i], { lookup, range, ans: ansFor(i), angle, rates, active, calls })
+        money[i] = { cur: x.cur, weak: x.weak, shown: x.shown }
+        if (x.shown) row.currency = x.cur ?? null
+        row.base = x.base ?? null
         if (x.date && parsed[i].length === 1 && parsed[i][0].t === 'date') dates[i] = x.v
         else { row.value = x.v; row.kind = x.date ? 'date' : x.days ? 'days' : x.time ? 'time' : null }
       }
@@ -1068,4 +1299,10 @@ export function asFraction(v: Num): string | null {
     x = new D(1).div(x.sub(n))
   }
   return null
+}
+
+/** 255 as 0xFF or 0b11111111. The number must be whole. */
+export function formatBase(v: Num, base: number): string {
+  const n = BigInt(v.toFixed(0)), digits = (n < 0n ? -n : n).toString(base).toUpperCase()
+  return (n < 0n ? '-' : '') + (base === 16 ? '0x' : base === 2 ? '0b' : '') + digits
 }

@@ -1,11 +1,12 @@
 import './style.css'
-import { asFraction, checkFunction, compute as computeLines, format, formatDate, formatTime, FUNCTION_NAMES, inHours, isReserved, normalize, today, withTax, type Num, type Result, type Row } from './engine'
+import { asFraction, checkFunction, compute as computeLines, format, formatBase, formatDate, formatTime, FUNCTION_NAMES, inHours, isReserved, normalize, today, withTax, type Num, type Result, type Row } from './engine'
 import * as ed from './edit'
 import { helpFor } from './help'
 import { icon } from './icons'
 import { translator, type Key as TKey } from './i18n'
 import { COMMANDS, READY, readyKeypads, TEXT_CHOICES, type Code, type Command, type KeyDef, type Keypad, type ReadyId } from './keypads'
-import { convert, formula, GROUPS, UNITS, type Group } from './units'
+import { CODES, fetchQuotes } from './rates'
+import { convert, formula, GROUPS, setRates, UNITS, type Group } from './units'
 import * as store from './store'
 import type { Extension, Folder, Note, OwnFunction, Template } from './store'
 
@@ -29,18 +30,21 @@ let t = translator(store.settings.lang)
 let note: Note
 let result: Result
 let mode: 'keys' | 'abc' | 'hidden' = 'keys'
-const compute = (n: Pick<Note, 'text' | 'excluded'>) => computeLines(n.text.split('\n'), new Set(n.excluded), store.extensions.constants, store.settings.angle, store.extensions.functions)
+const compute = (n: Pick<Note, 'text' | 'excluded'>) => computeLines(n.text.split('\n'), new Set(n.excluded), store.extensions.constants, store.settings.angle, store.extensions.functions, today(), store.rates())
 
 /** A line's result as shown: a number, a date, a time or a number of days */
 const showValue = (r: Row, f = store.settings) => {
   if (r.value && r.kind === 'time') return formatTime(r.value)
+  if (r.value && r.base && r.base !== 10) return formatBase(r.value, r.base)
+  if (r.solution) return `${r.solution.name} = ` + r.solution.roots.slice(0, 2).map(x => format(x, f)).join(' , ') + (r.solution.roots.length > 2 ? ' …' : '')
   if (!r.value || r.kind === 'date') return r.value ? formatDate(r.value) : ''
   const n = format(r.value, f), days = r.value.abs().toNumber(), last = days % 100
+  if (r.currency) return n + ' ' + r.currency
   return r.kind !== 'days' ? n : `${n} ${t(days === 1 ? 'day' : last >= 3 && last <= 10 ? 'days' : last > 10 ? 'days11' : 'days100')}`
 }
 const showTotalOf = (r: Result, group = store.settings.group) => r.time ? formatTime(r.total) : format(r.total, { ...store.settings, group })
 /** A line's result for copying: no thousands separators, no unit */
-const copyValue = (r: Row) => r.kind === 'date' ? formatDate(r.value!) : r.kind === 'time' ? formatTime(r.value!) : format(r.value!, { ...store.settings, group: false })
+const copyValue = (r: Row) => r.kind === 'date' ? formatDate(r.value!) : r.kind === 'time' ? formatTime(r.value!) : r.base && r.base !== 10 ? formatBase(r.value!, r.base) : r.solution ? r.solution.roots.map(x => format(x, { ...store.settings, group: false })).join(' , ') : format(r.value!, { ...store.settings, group: false })
 
 // ---------- layout ----------
 const app = document.getElementById('app')!
@@ -316,7 +320,10 @@ function showResult(i: number) {
     head(t('result', i + 1)),
     h('div', { class: 'big' }, shown),
     ...(r.read ? [h('p', {}, t('understood') + ' ', h('bdi', { dir: 'ltr' }, ordered(r.read)))] : []),
-    ...(!r.kind && full !== shown.replace(/,/g, '') ? [h('p', {}, t('exact') + ': ', h('bdi', { dir: 'ltr' }, full))] : []),
+    ...(r.solution && r.solution.roots.length > 1 ? r.solution.roots.map(x => h('div', { class: 'set' }, h('span', { dir: 'ltr' }, r.solution!.name), h('b', { dir: 'ltr' }, format(x, store.settings)))) : []),
+    ...(r.solution?.more ? [h('p', {}, t('moreRoots'))] : []),
+    ...(r.digital && r.value.isInteger() ? [['Decimal', 10], ['Binary', 2], ['Hexadecimal', 16]].map(([name, base]) => h('div', { class: 'set' }, h('span', {}, name as string), h('b', { dir: 'ltr', style: 'overflow-wrap:anywhere' }, formatBase(r.value!, base as number)))) : []),
+    ...(!r.kind && !r.base && !r.currency && full !== shown.replace(/,/g, '') ? [h('p', {}, t('exact') + ': ', h('bdi', { dir: 'ltr' }, full))] : []),
     ...(r.kind === 'time' ? [setLine('inHours', format(inHours(r.value), store.settings))] : r.kind ? [] : fraction ? [setLine('fraction', fraction)] : []),
     ...(r.kind ? [] : taxLines(r.value)),
     h('div', { class: 'btns' },
@@ -704,7 +711,7 @@ function editFunction(x: OwnFunction | null, after: () => void) {
     const f = read([name.value, params.value, body.value])
     if (problem(f)) { example.textContent = ''; return }
     const call = `${f.name}(${f.params.map((_, i) => [100, 50, 20, 10, 5][i] ?? 1).join(', ')})`
-    const r = computeLines([...note.text.split('\n'), call], new Set(), all.constants, store.settings.angle, [...others, f]).rows.at(-1)!
+    const r = computeLines([...note.text.split('\n'), call], new Set(), all.constants, store.settings.angle, [...others, f], today(), store.rates()).rows.at(-1)!
     example.replaceChildren(t('example'), ' ', h('bdi', { dir: 'ltr' }, ordered(`${call} = ${showValue(r) || '؟'}`)))
   }
   body.addEventListener('input', () => {
@@ -958,7 +965,7 @@ function extPage() {
 let unitGroup: Group = 'length'
 const unitFrom: Partial<Record<Group, string>> = {}
 /** Starts from the result of the current line; tapping a row puts that value in the note. */
-const GROUP_ICON: Record<Group, string> = { length: 'ruler', area: 'area', volume: 'cube', weight: 'weight', temperature: 'thermo', time: 'clock', speed: 'gauge', fuel: 'fuel', pressure: 'press', energy: 'bolt' }
+const GROUP_ICON: Record<Group, string> = { currency: 'money', length: 'ruler', area: 'area', volume: 'cube', weight: 'weight', temperature: 'thermo', time: 'clock', speed: 'gauge', fuel: 'fuel', pressure: 'press', energy: 'bolt' }
 function unitsPage() {
   const row = result?.rows[currentLine()], here = row?.kind === 'date' || row?.kind === 'time' ? null : row?.value
   let v = here ? format(here, { decimals: 10, rounding: 'half', fixed: false, group: false }) : '1'
@@ -984,6 +991,12 @@ function unitsPage() {
     }))
     list.scrollTop = 0
   }
+  const quotes = h('div', { class: 'quotes', hidden: true })
+  const showQuotes = () => {
+    const day = store.quotes.date.split('-').reverse().join('/')
+    quotes.replaceChildren(h('span', {}, t('ratesOf', day)), h('button', { onclick: () => ownRate(unit.value, () => pick('currency')) }, t('ownRate')),
+      ...(import.meta.env.VITE_PREVIEW ? [] : [h('button', { onclick: async () => { if (await updateRates()) pick('currency') } }, t('updateRates'))]))
+  }
   const groups = h('div', { class: 'groups', role: 'group', dir: document.documentElement.dir }, ...GROUPS.map(x => h('button', { 'data-g': x, onclick: () => pick(x) }, h('i', { html: icon(GROUP_ICON[x]) }), t(x))))
   const show = () => {
     const b = groups.querySelector<HTMLElement>('[aria-pressed=true]')
@@ -991,6 +1004,8 @@ function unitsPage() {
   }
   const pick = (g: Group) => {
     unitGroup = g
+    quotes.hidden = g !== 'currency'
+    if (g === 'currency') { setRates(store.rates()); showQuotes() }
     for (const b of groups.children) b.setAttribute('aria-pressed', String((b as HTMLElement).dataset.g === g))
     unit.replaceChildren(...UNITS[g].map(([u]) => h('option', { value: u, selected: u === unitFrom[g] }, u)))
     fill()
@@ -999,7 +1014,31 @@ function unitsPage() {
   pick(unitGroup)
   requestAnimationFrame(show)
   const command = (c: 'back' | 'enter') => h('button', { class: 'cmd', 'aria-label': t(COMMAND[c].aria!), title: t(COMMAND[c].aria!), html: icon(c), onclick: () => { buzz(); COMMAND[c].run(); ta.focus({ preventScroll: true }) } })
-  return h('div', { class: 'units' }, groups, h('div', { class: 'from' }, input, unit, command('back'), command('enter')), list)
+  return h('div', { class: 'units' }, groups, h('div', { class: 'from' }, input, unit, command('back'), command('enter')), quotes, list)
+}
+async function updateRates() {
+  try {
+    store.saveRates(await fetchQuotes(), store.ownRates)
+    showWarning(); render(); toast(t('updated'))
+    return true
+  } catch { toast(t('updateFail')); return false }
+}
+/** The market's rate can differ from the published one. */
+function ownRate(code: string, done: () => void) {
+  const others = CODES.filter(c => c !== 'USD')
+  const which = h('select', { id: 'r-code', dir: 'ltr', onchange: () => { value.value = store.ownRates[which.value] ?? ''; value.placeholder = store.quotes.rates[which.value] } }, ...others.map(c => h('option', { value: c, selected: c === (code === 'USD' ? 'LBP' : code) }, c)))
+  const value = h('input', { id: 'r-value', inputmode: 'decimal', dir: 'ltr', autocomplete: 'off', value: store.ownRates[which.value] ?? '', placeholder: store.quotes.rates[which.value] })
+  const err = h('div', { class: 'formerr', role: 'alert' })
+  const d = dialog([h('h2', {}, t('ownRate')), h('form', { onsubmit: (e: Event) => {
+    e.preventDefault()
+    const v = normalize(value.value).replace(/[\s,]/g, ''), own = { ...store.ownRates }
+    if (!v) delete own[which.value]
+    else if (/^(\d+\.?\d*|\.\d+)$/.test(v) && Number(v) > 0) own[which.value] = v
+    else { err.textContent = t('badValue'); return }
+    store.saveRates(store.quotes, own)
+    showWarning(); render(); d.close(); done()
+  } }, h('label', { class: 'field' }, t('whichCurrency'), which), h('label', { class: 'field' }, t('oneDollar'), value), h('p', {}, t('ownRateHint')), err,
+  h('div', { class: 'btns' }, h('button', { class: 'btn main' }, t('save')), btn(t('cancel'), () => d.close())))])
 }
 
 // ---------- keypad manager and editor ----------

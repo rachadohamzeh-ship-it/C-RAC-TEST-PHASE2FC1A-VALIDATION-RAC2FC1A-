@@ -2,6 +2,7 @@
 import type { Angle, Constant, Format, Rounding, UserFunction } from './engine'
 import { cleanKeypads, readyKeypads, type Keypad } from './keypads'
 import type { Lang } from './i18n'
+import { BUILT_IN, cleanOwn, cleanQuotes, type Quotes, type Rates } from './rates'
 
 export interface Note { id: string; name: string; text: string; excluded: number[]; updated: number; /** id of its folder; empty outside folders */ folder: string }
 export interface Folder { id: string; name: string }
@@ -38,7 +39,7 @@ const defaultSettings = (): Settings => ({
   angle: 'rad', align: 'right', taxRate: 0, taxDecimals: 0, taxRounding: 'half',
 })
 
-const NOTE = 'satr:note:', SETTINGS = 'satr:settings', EXT = 'satr:extensions', PADS = 'satr:keypads', OPEN = 'satr:open', KEYBOARD = 'satr:keyboard', TEMPLATES = 'satr:templates', FOLDERS = 'satr:folders'
+const NOTE = 'satr:note:', SETTINGS = 'satr:settings', EXT = 'satr:extensions', PADS = 'satr:keypads', OPEN = 'satr:open', KEYBOARD = 'satr:keyboard', TEMPLATES = 'satr:templates', FOLDERS = 'satr:folders', RATES = 'satr:rates'
 export let failed = false
 
 function read(key: string): unknown {
@@ -101,6 +102,12 @@ export let keypads = readyKeypads()
 export let templates: Template[] = []
 export let folders: Folder[] = []
 
+/** Latest fetched rates, and the user's own, which stay when new ones are fetched. */
+export let quotes: Quotes = BUILT_IN
+export let ownRates: Rates = {}
+export const rates = (): Rates => ({ ...quotes.rates, ...ownRates })
+export function saveRates(q: Quotes, own: Rates) { quotes = q; ownRates = own; write(RATES, { ...q, own }) }
+
 export function load() {
   settings = cleanSettings(read(SETTINGS))
   extensions = cleanExtensions(read(EXT))
@@ -108,6 +115,9 @@ export function load() {
   keyboard = cleanKeyboard(read(KEYBOARD))
   templates = cleanTemplates(read(TEMPLATES))
   folders = cleanFolders(read(FOLDERS))
+  const saved = read(RATES), q = cleanQuotes(saved)
+  quotes = q && q.date > BUILT_IN.date ? q : BUILT_IN
+  if (isObj(saved)) ownRates = cleanOwn(saved.own)
   try {
     for (const k of Object.keys(localStorage)) if (k.startsWith(NOTE)) {
       const n = cleanNote(read(k))
@@ -143,7 +153,7 @@ export const lastOpen = () => read(OPEN) as string | null
 export const setOpen = (id: string) => write(OPEN, id)
 export const sorted = () => [...notes.values()].sort((a, b) => b.updated - a.updated)
 
-export const exportAll = () => JSON.stringify({ app: 'satr', version: 1, notes: sorted(), settings, extensions, keypads, templates, folders }, null, 1)
+export const exportAll = () => JSON.stringify({ app: 'satr', version: 1, notes: sorted(), settings, extensions, keypads, templates, folders, ownRates }, null, 1)
 
 /** Entries of a backup, then ours that it doesn't have. */
 function merge<T extends { id: string; name: string }>(theirs: T[], ours: T[]): T[] {
@@ -181,6 +191,7 @@ export function importAll(json: string): number {
     saveExtensions()
   }
   if (data.templates) saveTemplates(merge(cleanTemplates(data.templates), templates))
+  if (data.ownRates) saveRates(quotes, { ...ownRates, ...cleanOwn(data.ownRates) })
   if (data.keypads) saveKeypads(cleanKeypads(data.keypads))
   return n
 }

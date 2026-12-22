@@ -8,8 +8,10 @@ type Num = Decimal
  * inverse: less is more, as in L/100 km: first unit = factor / value.
  */
 type Unit = [name: string, factor: string, inverse?: true]
-export type Group = 'length' | 'area' | 'volume' | 'weight' | 'temperature' | 'time' | 'speed' | 'fuel' | 'pressure' | 'energy'
+export type Group = 'currency' | 'length' | 'area' | 'volume' | 'weight' | 'temperature' | 'time' | 'speed' | 'fuel' | 'pressure' | 'energy'
 export const UNITS: Record<Group, Unit[]> = {
+  // filled by setRates
+  currency: [],
   length: [['m', '1'], ['mm', '0.001'], ['cm', '0.01'], ['km', '1000'], ['in', '0.0254'], ['ft', '0.3048'], ['yd', '0.9144'], ['mi', '1609.344'], ['nmi', '1852'], ['fur', '201.168'], ['µm', '0.000001'], ['nm', '0.000000001'], ['ly', '9460730472580800']],
   area: [['m²', '1'], ['cm²', '0.0001'], ['km²', '1000000'], ['dunam', '1000'], ['are', '100'], ['ha', '10000'], ['in²', '0.00064516'], ['ft²', '0.09290304'], ['yd²', '0.83612736'], ['acre', '4046.8564224'], ['mi²', '2589988.110336']],
   volume: [['L', '1'], ['mL', '0.001'], ['m³', '1000'], ['cm³', '0.001'], ['tsp', '0.00492892159375'], ['tbsp', '0.01478676478125'], ['cup', '0.2365882365'], ['fl oz (US)', '0.0295735295625'], ['fl oz (UK)', '0.0284130625'], ['pt (US)', '0.473176473'], ['pt (UK)', '0.56826125'], ['qt (US)', '0.946352946'], ['qt (UK)', '1.1365225'], ['gal (US)', '3.785411784'], ['gal (UK)', '4.54609'], ['bbl (US)', '119.240471196'], ['bbl (UK)', '163.65924'], ['bbl (oil)', '158.987294928'], ['in³', '0.016387064'], ['ft³', '28.316846592'], ['yd³', '764.554857984']],
@@ -22,6 +24,8 @@ export const UNITS: Record<Group, Unit[]> = {
   pressure: [['Pa', '1'], ['hPa', '100'], ['kPa', '1000'], ['bar', '100000'], ['atm', '101325'], ['psi', '4.4482216152605/0.00064516'], ['psf', '4.4482216152605/0.09290304'], ['kgf/cm²', '98066.5'], ['Torr', '101325/760'], ['mmHg', '133.322387415'], ['cmHg', '1333.22387415'], ['inHg', '3386.388640341'], ['cmH₂O', '98.0665'], ['inH₂O', '249.08891']],
   energy: [['J', '1'], ['kJ', '1000'], ['cal', '4.184'], ['kcal', '4184'], ['Wh', '3600'], ['kWh', '3600000'], ['kgf·m', '9.80665'], ['N·m', '1'], ['lbf·in', '0.1129848290276167'], ['lbf·ft', '1.3558179483314004'], ['BTU', '1055.05585262'], ['toe', '41868000000']],
 }
+/** `rates`: how much of each currency one dollar buys */
+export const setRates = (rates: Record<string, string>) => { UNITS.currency = Object.entries(rates).map(([c, r]) => [c, `1/${r}`]) }
 export const GROUPS = Object.keys(UNITS) as Group[]
 
 /** °C = (value - zero) × top / bottom */

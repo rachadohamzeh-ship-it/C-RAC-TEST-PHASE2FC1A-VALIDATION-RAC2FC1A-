@@ -1,5 +1,5 @@
 import { expect, test, describe } from 'vitest'
-import { checkFunction, compute, format, formatDate, type Format, asFraction, formatTime } from '../src/engine'
+import { checkFunction, compute, format, formatDate, type Format, asFraction, formatBase, formatTime } from '../src/engine'
 
 const F: Format = { decimals: 3, rounding: 'half', fixed: false, group: false }
 const C = [{ name: 'Half', value: '.5' }, { name: 'Quarter', value: '.25' }]
@@ -258,5 +258,45 @@ describe('a complete calculator', () => {
   test('as a fraction', () => {
     const f = (s: string) => asFraction(compute([s], new Set(), []).rows[0].value!)
     expect(['1/2 + 1/3', '0.75', '-1/3', '5', 'π', '√2'].map(f)).toEqual(['5/6', '3/4', '-1/3', null, null, null])
+  })
+})
+
+describe('equations, currencies and bases', () => {
+  const R = { USD: '1', LBP: '90000', EUR: '0.8', TRY: '50', KWD: '0.3' }
+  const show = (r: any) => r.error ? '!' + r.error : !r.value ? '' : r.solution ? r.solution.roots.map((x: any) => format(x, { ...F, decimals: 6 })).join(' , ') : r.base ? formatBase(r.value, r.base) : (r.kind === 'time' ? formatTime(r.value) : format(r.value, { ...F, decimals: 6 })) + (r.currency ? ' ' + r.currency : '')
+  const rows = (s: string, angle: 'deg' | 'rad' = 'deg') => compute(s.split('\n'), new Set(), C, angle, [], 20809, R)
+  const each = (list: Record<string, string>) => { for (const [s, want] of Object.entries(list)) expect.soft(show(rows(s).rows[0]), s).toBe(want) }
+  test('equations', () => each({
+    '5x + 3 = 18': '3', '5س + 3 = 18': '3', 'حل: 2(x + 1) = x - 4': '-6', '18 = 5x + 3': '3', 'x^2 = 4': '2 , -2', 'x² - 5x + 6 = 0': '3 , 2', 'x + 5 = 12': '7', 'x = 2x - 4': '4', '3x = 1': '0.333333', 'x/3 + x/6 = 1': '2', '200 + x% = 220': '10',
+    'x^2 + 1 = 0': '!none', 'x = x': '!any', 'x + 1 = x + 2': '!none', '(x-1)^2 = 0': '1', '1/x = 4': '0.25', 'x^3 = 27': '3', 'x^3 - 6x^2 + 11x - 6 = 0': '1 , 2 , 3', '2^x = 1000': '9.965784', '√x = 5': '25', 'ln(x) = 1': '2.718282', 'loan(x, 6%, 24) = 443.206103': '10000.000011', '1/x = 0': '!lost',
+  }))
+  test('what is no equation', () => each({ 'x = 5': '5', 'سعر x = 5': '5', '3 x 5 = 15': '15', '3x5 =': '15', '5 + 3 =': '8', '5 + 3 = 8': '8', 'قهوة ص 5': '5', 'fix 5 = 5': '5', 'if(5 = 5, 1, 0)': '1' }))
+  test('equations in a note', () => {
+    const r = rows('5x + 3 = 18\n$1 * 2\nx^2 = 4\n$3 + 1\n2x = $1 + 1')
+    expect(r.rows.map(show)).toEqual(['3', '6', '2 , -2', '!many', '2'])
+    expect(r.total.toFixed()).toBe('6')
+    expect(show(rows('sin(x) = 0.5').rows[0]).split(' , ')).toContain('30')
+    expect(rows('sin(x) = 0.5').rows[0].solution!.more).toBe(true)
+  })
+  test('currencies', () => each({
+    '100 دولار إلى ليرة': '9000000 LBP', '100 دولار بالليرة': '9000000 LBP', '100 USD to LBP': '9000000 LBP', '100 usd to try': '5000 TRY', '100 دولار إلى ليرة تركية': '5000 TRY', '180,000 ليرة بالدولار': '2 USD', '30 دينار كويتي بالدولار': '100 USD', '8€ in USD': '10 USD',
+    '100 دولار + 8 يورو': '110 USD', '100 دولار + 90000 ليرة': '101 USD', '(100 + 50) دولار إلى يورو': '120 EUR', '3 * 20 دولار إلى يورو': '48 EUR', '10 دولار + 10% إلى يورو': '8.8 EUR', '100 USD to GBP': '!math',
+    '100 دولار': '100', '100 دولار + 50 دولار': '150', '100 دولار بسعر 89500': '8950000', '100 دولار بسعر 89500 + 500000 ليرة': '9450000', 'دفعت 300 بالدولار': '300', '5 دولار و20 سنت': '5.2', '20 دينار + 5 دولار': '25', '100 إلى ليرة': '!syntax', 'try 5': '5', '100 دولار في البنك': '100', 'من بيروت إلى صيدا 20': '20', '20 إلى البيت': '20',
+  }))
+  test('currencies of other lines', () => {
+    expect(rows('100 دولار\n8 يورو\n$1 + $2\n$3 إلى ليرة\n$1 * 89500').rows.map(show)).toEqual(['100', '8', '110 USD', '9900000 LBP', '8950000'])
+  })
+  test('binary and hexadecimal', () => each({
+    '0xFF': '255', '0b1010 + 1': '11', '0xFF + 0b1': '256', 'hex(255)': '0xFF', 'bin(10)': '0b1010', '255 to hex': '0xFF', '10 إلى binary': '0b1010', '255 إلى Hexadecimal': '0xFF', '0xff to decimal': '255', 'hex(-255)': '-0xFF', 'hex(1.5)': '!math',
+    '12 AND 10': '8', '12 OR 3': '15', '12 XOR 10': '6', 'NOT 5': '-6', '1 << 8': '256', '256 >> 4': '16', '12 & 10': '8', '1 + 1 << 2': '8', '6 AND 3 OR 8': '10', 'hex(0xF0 OR 0x0F)': '0xFF', '1.5 AND 1': '!math', '5 AND': '5', 'tea and 5': '5', '10x5': '50',
+  }))
+  test('speed', () => {
+    const lines = Array.from({ length: 20 }, (_, i) => `sin(x) + x^3 = ${i + 5}`), t = performance.now()
+    rows(lines.join('\n'))
+    expect(performance.now() - t).toBeLessThan(6000)
+    const again = performance.now()
+    rows(lines.join('\n'))
+    expect(performance.now() - again).toBeLessThan(100)
+    console.log('SPEED', Math.round((again - t) / 20), 'ms per equation')
   })
 })

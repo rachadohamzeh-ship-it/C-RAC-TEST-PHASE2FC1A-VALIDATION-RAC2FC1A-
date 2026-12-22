@@ -33,6 +33,7 @@ const HELP: Record<string, Text> = {
   if: ['شرط: ‎if($1 > 1000, $1 - 10%, $1). إذا تحقق فالقيمة الأولى، وإلا فالثانية.', 'A condition: if($1 > 1000, $1 - 10%, $1). The first value if it holds, otherwise the second.'],
   loan: ['القسط الشهري لقرض: المبلغ، الفائدة السنوية، عدد الأشهر. ‎loan(10000, 6%, 24) = 443.21', 'Monthly payment of a loan: amount, yearly interest, months. loan(10000, 6%, 24) = 443.21'],
   compound: ['مبلغ بفائدة مركّبة: المبلغ، الفائدة السنوية، عدد السنوات. ‎compound(1000, 5%, 2) = 1102.5', 'An amount with compound interest: amount, yearly interest, years. compound(1000, 5%, 2) = 1102.5'],
+  hex: ['العدد بالنظام الست عشري. ‎hex(255) = 0xFF', 'A whole number in hexadecimal. hex(255) = 0xFF'], bin: ['العدد بالنظام الثنائي. ‎bin(10) = 0b1010', 'A whole number in binary. bin(10) = 0b1010'],
   hours: ['الوقت كعدد ساعات، لحساب الأجر. ‎hours(2:30) * 20 = 50', 'A time as a number of hours, for wages. hours(2:30) * 20 = 50'], time: ['عدد ساعات كوقت. ‎time(2.5) = 2:30', 'A number of hours as a time. time(2.5) = 2:30'],
   lkm_kml: ['تحويل لتر/100 كم إلى كم/لتر، وبالعكس. ‎lkm_kml(8) = 12.5', 'Turns L/100 km into km/L, and back. lkm_kml(8) = 12.5'],
 }

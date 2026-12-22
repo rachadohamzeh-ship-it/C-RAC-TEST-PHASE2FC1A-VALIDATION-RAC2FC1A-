@@ -55,3 +55,15 @@ export const CLOCK_SHORT = new Map([['m', 60], ['s', 1]])
 export const CLOCK_PAIRS = table([3600, 'ساعتين ساعتان'], [60, 'دقيقتين دقيقتان'], [1, 'ثانيتين ثانيتان'])
 export const HALF_DAY = table([0, 'am ص صباحا'], [12, 'pm م مساء'])
 export const TILL = list('إلى حتى لحد to until till')
+
+/** Currencies; the first word alone, or with the word behind it: "ليرة", "ليرة تركية". A "دينار" alone could be any of six. */
+export const CURRENCIES = table(['USD', 'USD usd دولار دولارا دولارات dollar dollars $'], ['LBP', 'LBP lbp ليرة ليرات'], ['EUR', 'EUR eur يورو euro euros €'], ['GBP', 'GBP gbp £'], ['SAR', 'SAR sar ريال ريالات'],
+  ['AED', 'AED aed درهم دراهم'], ['EGP', 'EGP egp جنيه جنيها جنيهات'], ['JPY', 'JPY ين ¥'], ['CNY', 'CNY يوان'], ['RUB', 'RUB روبل'], ['CHF', 'CHF'], ['INR', 'INR روبية'])
+export const CURRENCY_PAIRS = table(...([['USD', 'دولار+أمريكي دولار+أميركي دولارا+أمريكيا'], ['CAD', 'دولار+كندي'], ['AUD', 'دولار+أسترالي'], ['LBP', 'ليرة+لبنانية ليرة+لبناني'], ['TRY', 'ليرة+تركية ليرة+تركي'],
+  ['SAR', 'ريال+سعودي'], ['QAR', 'ريال+قطري'], ['OMR', 'ريال+عماني'], ['YER', 'ريال+يمني'], ['IRR', 'ريال+إيراني'], ['AED', 'درهم+إماراتي'], ['MAD', 'درهم+مغربي'], ['EGP', 'جنيه+مصري'], ['GBP', 'جنيه+استرليني جنيه+إسترليني'], ['SDG', 'جنيه+سوداني'],
+  ['KWD', 'دينار+كويتي'], ['JOD', 'دينار+أردني'], ['BHD', 'دينار+بحريني'], ['IQD', 'دينار+عراقي'], ['TND', 'دينار+تونسي'], ['DZD', 'دينار+جزائري'], ['LYD', 'دينار+ليبي'], ['CHF', 'فرنك+سويسري']] as [string, string][]))
+export const INTO = list('إلى to into in')
+/** Ways to show a whole number. */
+export const BASES = table([16, 'hex hexadecimal ستعشري'], [2, 'bin binary ثنائي'], [10, 'dec decimal عشري'])
+/** Letters that stand for the number to be found: 5x + 3 = 18 */
+export const UNKNOWN = /(?<![\p{L}\p{M}_])[xyzسص](?![\p{L}\p{M}\p{Nd}_]|\s*[\d.$])/iu
