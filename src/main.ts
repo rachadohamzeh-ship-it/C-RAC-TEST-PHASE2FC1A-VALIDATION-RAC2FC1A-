@@ -1,12 +1,12 @@
 import './style.css'
-import { compute as computeLines, format, FUNCTION_NAMES, normalize, withTax, type Num, type Result } from './engine'
+import { checkFunction, compute as computeLines, format, FUNCTION_NAMES, isReserved, normalize, withTax, type Num, type Result } from './engine'
 import * as ed from './edit'
 import { icon } from './icons'
 import { translator, type Key as TKey } from './i18n'
 import { COMMANDS, READY, readyKeypads, TEXT_CHOICES, type Code, type Command, type KeyDef, type Keypad, type ReadyId } from './keypads'
 import { convert, formula, GROUPS, UNITS, type Group } from './units'
 import * as store from './store'
-import type { Extension, Note, Template } from './store'
+import type { Extension, Note, OwnFunction, Template } from './store'
 
 type Attrs = Record<string, unknown>
 /** Small DOM builder: strings become text, never markup; `html` is only for our own icons. */
@@ -28,7 +28,7 @@ let t = translator(store.settings.lang)
 let note: Note
 let result: Result
 let mode: 'keys' | 'abc' | 'hidden' = 'keys'
-const compute = (n: Pick<Note, 'text' | 'excluded'>) => computeLines(n.text.split('\n'), new Set(n.excluded), store.extensions.constants, store.settings.angle)
+const compute = (n: Pick<Note, 'text' | 'excluded'>) => computeLines(n.text.split('\n'), new Set(n.excluded), store.extensions.constants, store.settings.angle, store.extensions.functions)
 
 // ---------- layout ----------
 const app = document.getElementById('app')!
@@ -488,7 +488,7 @@ function openSettings() {
     head(t('settings')),
     h('h3', {}, t('keypads')),
     h('div', { class: 'btns', style: 'margin-top:8px' }, btn(t('keypads'), () => { d.close(); openKeypads() }, 'main')),
-    h('div', { class: 'btns', style: 'margin-top:8px' }, btn(t('constants'), () => { d.close(); openExtensions('constants') }), btn(t('actions'), () => { d.close(); openExtensions('actions') }), btn(t('templates'), () => { d.close(); openTemplates() })),
+    h('div', { class: 'btns', style: 'margin-top:8px' }, btn(t('constants'), () => { d.close(); openExtensions('constants') }), btn(t('actions'), () => { d.close(); openExtensions('actions') }), btn(t('ownFunctions'), () => { d.close(); openFunctions() }), btn(t('templates'), () => { d.close(); openTemplates() })),
     h('h3', {}, t('calculation')),
     select('decimals', 'decimals', places(10)), select('rounding', 'rounding', roundings),
     check('fixed', 'fixed'), check('group', 'group'),
@@ -544,11 +544,76 @@ function editExtension(kind: Kind, x: Extension | null, after: () => void) {
       if (!name || !value) return t(isConst ? (name ? 'badValue' : 'badName') : 'needText')
       if (isConst && !/^[\p{L}_][\p{L}\p{M}\p{N}_]*( [\p{L}\p{N}_][\p{L}\p{M}\p{N}_]*)*$/u.test(name)) return t('badName')
       if (isConst && !/^[-+]?(\d[\d,]*\.?\d*|\.\d+)$/.test(value)) return t('badValue')
-      if ([...all.constants, ...all.actions].some(o => o !== x && o.name.toLowerCase() === name.toLowerCase())) return t('dupName')
+      if ([...all.constants, ...all.actions, ...all.functions].some(o => o !== x && o.name.toLowerCase() === name.toLowerCase())) return t('dupName')
       if (x) Object.assign(x, { name, value }); else all[kind].push({ id: store.newId(), name, value })
       saved()
     },
     x ? [btn(t('delete'), () => { d.close(); all[kind] = all[kind].filter(o => o !== x); saved() }, 'bad')] : [])
+}
+
+/** "profit(x)", with Arabic names kept in their written order */
+const signature = (f: Pick<OwnFunction, 'name' | 'params'>) => `${f.name}(${f.params.join(', ')})`
+const ordered = (s: string) => ed.keepOrder(s, 0, true).text
+const clean = (s: string) => ed.stripMarks(s).trim().replace(/\s+/g, ' ')
+const VALID_NAME = /^[\p{L}_][\p{L}\p{M}\p{N}_]*( [\p{L}\p{N}_][\p{L}\p{M}\p{N}_]*)*$/u
+function openFunctions() {
+  const list = h('ul', { class: 'list' }), hint = h('p', {}, h('bdi', { dir: 'ltr' }, ordered(t('functionExample'))))
+  const fill = () => list.replaceChildren(...store.extensions.functions.map(x => h('li', {},
+    h('button', { onclick: () => editFunction(x, fill) }, h('span', {}, h('bdi', { dir: 'ltr' }, ordered(signature(x)))), h('small', {}, h('bdi', { dir: 'ltr' }, ordered('= ' + x.body)))))))
+  dialog([head(t('ownFunctions')), h('p', {}, t('functionHint')), hint,
+    h('div', { class: 'btns', style: 'margin:0 0 8px' }, btn(t('newFunction'), () => editFunction(null, fill), 'main')), list])
+  fill()
+}
+function editFunction(x: OwnFunction | null, after: () => void) {
+  const all = store.extensions, others = all.functions.filter(o => o !== x)
+  const saved = () => { store.saveExtensions(); showWarning(); renderPad(); render(); after() }
+  const read = ([name, params, body]: string[]) => ({ name: clean(name), params: normalize(clean(params)).split(/[,;]/).map(clean), body: clean(body) })
+  const problem = (f: ReturnType<typeof read>): string | null => {
+    if (!VALID_NAME.test(f.name)) return t('badName')
+    if (isReserved(f.name)) return t('reserved', f.name)
+    if ([...all.constants, ...all.actions, ...others].some(o => o.name.toLowerCase() === f.name.toLowerCase())) return t('dupName')
+    if (!f.params.every(p => VALID_NAME.test(p) && !isReserved(p)) || new Set(f.params.map(p => p.toLowerCase())).size < f.params.length) return t('badParams')
+    if (!f.body) return t('needFormula')
+    const bad = checkFunction(f, others, all.constants)
+    return !bad ? null : 'word' in bad ? t('unknownWord', bad.word) : t(bad.error === 'cycle' ? 'functionCycle' : 'e_syntax')
+  }
+  const d = form(t(x ? 'edit' : 'newFunction'),
+    [{ label: t('name'), value: x?.name ?? '' }, { label: t('params'), value: x?.params.join(', ') ?? 'x' }, { label: t('formula'), value: ordered(x?.body ?? ''), ltr: true }],
+    v => {
+      const f = read(v), bad = problem(f)
+      if (bad) return bad
+      if (x && x.name !== f.name) {
+        // Words that mean nothing are ignored, so a line left with the old name would quietly give another result
+        const follow = (s: string) => ed.renameCalls(s, x.name, f.name)
+        for (const o of others) o.body = follow(o.body)
+        const templates = store.templates.map(y => ({ ...y, text: follow(y.text) }))
+        if (templates.some((y, i) => y.text !== store.templates[i].text)) store.saveTemplates(templates)
+        for (const n of store.notes.values()) if (n.id !== note.id && follow(n.text) !== n.text) store.saveNote({ ...n, text: ed.keepOrder(follow(n.text), 0).text })
+        const mine = follow(ta.value)
+        if (mine !== ta.value) commit(mine, Math.min(ta.selectionStart, mine.length))
+        for (const s of [...undoStack, ...redoStack]) s.text = follow(s.text)
+      }
+      if (x) Object.assign(x, f); else all.functions.push({ id: store.newId(), ...f })
+      saved()
+    },
+    x ? [btn(t('delete'), () => ask(t('confirmDeleteFunction', x.name), t('delete'), () => { d.close(); all.functions = others; saved() }), 'bad')] : [])
+  // The result of an example, worked out while typing
+  const [name, params, body] = d.querySelectorAll<HTMLInputElement>('.field input')
+  const example = h('div', { class: 'example', 'aria-live': 'polite' })
+  d.querySelector('.formerr')!.before(example)
+  const show = () => {
+    const f = read([name.value, params.value, body.value])
+    if (problem(f)) { example.textContent = ''; return }
+    const call = `${f.name}(${f.params.map((_, i) => [100, 50, 20, 10, 5][i] ?? 1).join(', ')})`
+    const r = computeLines([...note.text.split('\n'), call], new Set(), all.constants, store.settings.angle, [...others, f]).rows.at(-1)!
+    example.replaceChildren(t('example'), ' ', h('bdi', { dir: 'ltr' }, ordered(`${call} = ${r.value ? format(r.value, store.settings) : '؟'}`)))
+  }
+  body.addEventListener('input', () => {
+    const o = ed.keepOrder(body.value, body.selectionStart ?? 0, true)
+    if (o.text !== body.value) { body.value = o.text; body.setSelectionRange(o.caret, o.caret) }
+  })
+  d.addEventListener('input', show)
+  show()
 }
 
 // ---------- keypad ----------
@@ -624,12 +689,12 @@ function askValue(heading: string, kind: 'one' | 'many' | 'line' | 'number', don
   })
 }
 const MANY = /^(sum|avg|min|max|round|rup|rdown|rhup|ceil|floor|nPr|nCr)$/
-function callFunction(name: string) {
+function callFunction(name: string, params = MANY.test(name) ? ['x', 'y'] : ['x']) {
   const inline = () => apply(name === '√' ? ed.insert(state(), '√') : ed.call(state(), name))
   const s = state()
   // With a selection, or right before a value, the value is already there
   if (!store.settings.popup || s.start !== s.end || /^[\p{L}\p{N}.$(√]/u.test(s.text.slice(s.end))) { inline(); return }
-  askValue(name === '√' ? '√' : `${name}(${MANY.test(name) ? 'x, y' : 'x'})`, MANY.test(name) ? 'many' : 'one',
+  askValue(name === '√' ? '√' : ordered(signature({ name, params })), params.length > 1 ? 'many' : 'one',
     v => apply(ed.insert(state(), name !== '√' ? `${name}(${v})` : /^(\$?\d+|[\d.]+|π)$/.test(v) ? '√' + v : `√(${v})`)), inline)
 }
 function lineRef() {
@@ -640,7 +705,7 @@ function lineRef() {
 
 const COMMAND: Record<Command, Act> = {
   enter: { icon: 'enter', aria: 'enter', run: () => apply(ed.enter(state())) },
-  back: { icon: 'back', aria: 'backspace', repeat: true, run: () => apply(ed.backspace(state(), [...store.extensions.constants.map(c => c.name), 'Ans', ...FUNCTION_NAMES.map(n => n + '(')]), true) },
+  back: { icon: 'back', aria: 'backspace', repeat: true, run: () => apply(ed.backspace(state(), [...store.extensions.constants.map(c => c.name), 'Ans', ...[...FUNCTION_NAMES, ...store.extensions.functions.flatMap(f => [f.name, f.name + ed.LRM])].map(n => n + '(')]), true) },
   clear: { icon: 'clear', aria: 'clear', run: () => commit('', 0) },
   delline: { icon: 'delline', aria: 'deletedLine', run: () => apply(ed.deleteLine(state())) },
   undo: { icon: 'undo', aria: 'undo', run: undo }, redo: { icon: 'redo', aria: 'redo', run: redo },
@@ -671,6 +736,8 @@ function resolve(code: Code): Act | null {
     const x = store.extensions[kind].find(e => e.id === v)
     if (x) return { label: x.name, run: () => useExt(kind, x) }
   }
+  const f = store.extensions.functions.find(e => e.id === v)
+  if (f) return { label: f.name, run: () => callFunction(f.name, f.params) }
   return null
 }
 
@@ -774,8 +841,10 @@ function renderPad() {
 function extPage() {
   const one = (kind: Kind) => store.extensions[kind].map(x => h('button', { onclick: () => { buzz(); useExt(kind, x); ta.focus({ preventScroll: true }) } }, h('span', { dir: 'auto' }, x.name), h('small', { dir: 'ltr' }, x.value)))
   return h('div', { class: 'mine' }, ...one('constants'), ...one('actions'),
+    ...store.extensions.functions.map(x => h('button', { onclick: () => { buzz(); callFunction(x.name, x.params); if (!document.querySelector('dialog')) ta.focus({ preventScroll: true }) } }, h('span', { dir: 'ltr' }, ordered(signature(x))), h('small', { dir: 'ltr' }, ordered(x.body)))),
     h('button', { class: 'add', onclick: () => editExtension('constants', null, () => {}) }, t('newConst')),
-    h('button', { class: 'add', onclick: () => editExtension('actions', null, () => {}) }, t('newAct')))
+    h('button', { class: 'add', onclick: () => editExtension('actions', null, () => {}) }, t('newAct')),
+    h('button', { class: 'add', onclick: () => editFunction(null, () => {}) }, t('newFunction')))
 }
 
 let unitGroup: Group = 'length'
@@ -902,7 +971,7 @@ function pickCode(current: Code, done: (c: Code) => void) {
   const own = h('input', { id: 'own', dir: 'ltr', autocomplete: 'off', autocapitalize: 'off', 'aria-label': t('custom'), value: current?.startsWith('t:') ? current.slice(2) : '' })
   const d = dialog([
     head(t('use')), h('div', { class: 'pick' }, option(null)),
-    ...group('actions', store.extensions.actions.map(x => 'x:' + x.id)), ...group('constants', store.extensions.constants.map(x => 'x:' + x.id)),
+    ...group('actions', store.extensions.actions.map(x => 'x:' + x.id)), ...group('constants', store.extensions.constants.map(x => 'x:' + x.id)), ...group('ownFunctions', store.extensions.functions.map(x => 'x:' + x.id)),
     ...group('numbers', TEXT_CHOICES.numbers), ...group('symbols', TEXT_CHOICES.symbols),
     ...group('commands', COMMANDS.map(c => 'c:' + c)), ...group('functions', TEXT_CHOICES.functions),
     h('h3', {}, t('custom')), h('form', { class: 'own', onsubmit: (e: Event) => { e.preventDefault(); if (own.value.trim()) pick('t:' + own.value) } }, own, h('button', { class: 'btn main' }, t('use'))),

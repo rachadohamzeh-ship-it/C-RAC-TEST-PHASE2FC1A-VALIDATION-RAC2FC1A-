@@ -32,6 +32,10 @@ interface Token {
   /** ref/name: zero-based line this points to */
   line?: number
   fn?: string
+  /** a function of the user's own */
+  user?: Compiled
+  /** inside a user function: which of its inputs this is */
+  param?: number
   /** ignored text sits between this token and the previous one */
   gap: boolean
 }
@@ -94,6 +98,8 @@ const FUNCTIONS: Record<string, Fn> = {
   sum: a => some(a).reduce((x, y) => x.add(y)),
   avg: a => some(a).reduce((x, y) => x.add(y)).div(a.length),
 }
+/** Words that already mean something, so nothing else can be called that. */
+export const isReserved = (name: string) => Object.hasOwn(FUNCTIONS, name.toLowerCase()) || ['ans', 'mod', 'pi', 'π'].includes(name.toLowerCase())
 export const FUNCTION_NAMES = [...Object.keys(FUNCTIONS).filter(n => n !== 'npr' && n !== 'ncr'), 'nPr', 'nCr', '√']
 function some(a: Num[]) { if (!a.length) throw new CalcError('syntax'); return a }
 function one(a: Num[], f: (x: Num) => Num) {
@@ -131,7 +137,7 @@ export function normalize(s: string): string {
 
 const key = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase()
 
-type Target = { value: Num } | { line: number }
+type Target = { value: Num } | { line: number } | { param: number } | { user: Compiled }
 class Names {
   private map = new Map<string, Target>()
   private longest = 1
@@ -164,7 +170,7 @@ function exec(re: RegExp, s: string, at: number) {
   return re.exec(s)
 }
 
-function tokenize(s: string, from: number, names: Names): { tokens: Token[]; spans: Span[] } {
+function tokenize(s: string, from: number, names: Names, own: Names): { tokens: Token[]; spans: Span[] } {
   const tokens: Token[] = [], spans: Span[] = []
   const parens: boolean[] = [] // true for a function call
   let i = from, gap = false
@@ -187,6 +193,8 @@ function tokenize(s: string, from: number, names: Names): { tokens: Token[]; spa
       continue
     }
     if ((m = exec(REF, s, i))) { add({ t: 'ref', line: Number(m[1]) - 1 }, i + m[0].length, 'ref'); continue }
+    const mine = own.match(s, i)
+    if (mine && /^\s*\(/.test(s.slice(mine.end))) { add({ t: 'fn', ...mine.target }, mine.end, 'fn'); continue }
     const known = names.match(s, i)
     if (known) { add({ t: 'name', ...known.target }, known.end, 'name'); continue }
     // "3x5" means 3 × 5
@@ -247,9 +255,57 @@ interface Env {
   range(from: number, to: number): Num[]
   ans(): Num
   angle: Angle
+  /** user functions being worked out, to notice one that calls itself */
+  active: Set<Compiled>
+  /** calls made so far: functions built on each other can multiply without end */
+  calls: { n: number }
+  /** values of the inputs, inside a user function */
+  params?: Num[]
 }
 
-function evaluate(tokens: Token[], { lookup, range, ans, angle }: Env): Num {
+export interface UserFunction { name: string; params: string[]; body: string }
+interface Compiled { params: string[]; tokens(): Token[] }
+class UnknownWord extends CalcError {
+  constructor(readonly word: string) { super('syntax') }
+}
+function compile({ params, body }: UserFunction, constants: Constant[], own: Names): Compiled {
+  let done: Token[] | null = null
+  return {
+    params,
+    tokens() {
+      if (done) return done
+      const names = constantNames(constants), s = normalize(body)
+      params.forEach((p, param) => names.set(normalize(p), { param }))
+      const { tokens, spans } = tokenize(s, /^\s*=?/.exec(s)![0].length, names, own)
+      // In a note other words are ignored; in a formula they are a mistake
+      const odd = spans.find(x => x.kind === 'text') ?? tokens.find(x => x.t === 'ans')
+      if (odd) throw new UnknownWord(s.slice(odd.start, odd.end))
+      if (!tokens.some(isValue) || tokens.some(x => x.op === '=') || trimTokens(tokens).length !== tokens.length) throw new CalcError('syntax')
+      return done = tokens
+    },
+  }
+}
+function ownNames(functions: UserFunction[], constants: Constant[]): Names {
+  const own = new Names()
+  for (const f of functions) own.set(normalize(f.name), { user: compile(f, constants, own) })
+  return own
+}
+
+/** Why a function can't work, or null. Problems that depend on the numbers given to it don't count. */
+export function checkFunction(f: UserFunction, functions: UserFunction[], constants: Constant[]): { error: 'syntax' | 'cycle' } | { word: string } | null {
+  const own = ownNames([...functions, f], constants), one = new D(1)
+  try {
+    evaluate(tokenize(`${normalize(f.name)}(${f.params.map(() => 1).join()})`, 0, new Names(), own).tokens,
+      { lookup: () => one, range: () => [one], ans: () => one, angle: 'rad', active: new Set(), calls: { n: 0 } })
+  } catch (e) {
+    if (e instanceof UnknownWord) return { word: e.word }
+    if (e instanceof CalcError && (e.code === 'syntax' || e.code === 'cycle')) return { error: e.code }
+  }
+  return null
+}
+
+function evaluate(tokens: Token[], env: Env): Num {
+  const { lookup, range, ans, angle, active, calls, params } = env
   let p = 0
   const peek = () => tokens[p]?.op
   const eat = (op: string) => peek() === op ? (p++, true) : false
@@ -307,7 +363,7 @@ function evaluate(tokens: Token[], { lookup, range, ans, angle }: Env): Num {
     if (!t) throw new CalcError('syntax')
     if (t.t === 'num') return t.value!
     if (t.t === 'ref') return lookup(t.line!)
-    if (t.t === 'name') return t.value ?? lookup(t.line!)
+    if (t.t === 'name') return t.param !== undefined ? params![t.param] : t.value ?? lookup(t.line!)
     if (t.t === 'ans') return ans()
     if (t.t === 'fn') {
       // √16 works without brackets
@@ -323,7 +379,7 @@ function evaluate(tokens: Token[], { lookup, range, ans, angle }: Env): Num {
       const args: Num[] = []
       do args.push(add()); while (eat(','))
       if (!eat(')') && p < tokens.length) throw new CalcError('syntax')
-      return FUNCTIONS[t.fn!](args, angle)
+      return t.user ? callUser(t.user, args) : FUNCTIONS[t.fn!](args, angle)
     }
     if (t.op === '(') {
       const v = add()
@@ -331,6 +387,14 @@ function evaluate(tokens: Token[], { lookup, range, ans, angle }: Env): Num {
       return v
     }
     throw new CalcError('syntax')
+  }
+
+  function callUser(f: Compiled, args: Num[]): Num {
+    if (args.length !== f.params.length) throw new CalcError('syntax')
+    if (active.has(f)) throw new CalcError('cycle')
+    if (++calls.n > 100_000) throw new CalcError('math')
+    active.add(f)
+    try { return evaluate(f.tokens(), { ...env, params: args }) } finally { active.delete(f) }
   }
 
   const v = add()
@@ -341,13 +405,19 @@ function evaluate(tokens: Token[], { lookup, range, ans, angle }: Env): Num {
 
 export interface Constant { name: string; value: string }
 
-export function compute(lines: string[], excluded: ReadonlySet<number>, constants: Constant[], angle: Angle = 'rad'): Result {
+function constantNames(constants: Constant[]): Names {
   const names = new Names()
   names.set('π', { value: PI })
   names.set('pi', { value: PI })
   for (const c of constants) {
     try { names.set(c.name, { value: new D(normalize(c.value).replace(/[\s,]/g, '')) }) } catch { /* invalid constant */ }
   }
+  return names
+}
+
+export function compute(lines: string[], excluded: ReadonlySet<number>, constants: Constant[], angle: Angle = 'rad', functions: UserFunction[] = []): Result {
+  const names = constantNames(constants), own = ownNames(functions, constants)
+  const active = new Set<Compiled>(), calls = { n: 0 }
 
   const parsed: Token[][] = []
   const rows: Row[] = lines.map((raw, i) => {
@@ -385,7 +455,7 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
       }
       if (!row.intermediate) mark()
       const a = ASSIGN.exec(s.slice(from))
-      const rhs = a && tokenize(s, from + a[0].length, names)
+      const rhs = a && tokenize(s, from + a[0].length, names, own)
       if (a && rhs!.tokens.some(isValue)) {
         const start = from + a[0].length - a[0].trimStart().length
         const eq = s.indexOf('=', from)
@@ -393,7 +463,7 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         tokens = trimTokens(rhs!.tokens)
         names.set(a[1], { line: i })
       } else {
-        const r = tokenize(s, from, names)
+        const r = tokenize(s, from, names, own)
         row.spans.push(...r.spans)
         tokens = trimTokens(r.tokens)
       }
@@ -447,7 +517,7 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         }
         row.value = sum
       } else if (parsed[i].length) {
-        row.value = evaluate(parsed[i], { lookup, range, ans: ansFor(i), angle })
+        row.value = evaluate(parsed[i], { lookup, range, ans: ansFor(i), angle, active, calls })
       }
     } catch (e) {
       row.error = e instanceof CalcError ? e.code : 'math'

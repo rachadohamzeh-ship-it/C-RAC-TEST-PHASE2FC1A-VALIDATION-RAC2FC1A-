@@ -123,3 +123,5 @@ dialog.full .in{height:100%;display:flex;flex-direction:column;padding-top:calc(
 .pick{display:flex;flex-wrap:wrap;gap:6px;direction:ltr}.pick button{min-width:48px;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:8px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px}
 .pick svg{width:18px;height:18px}.pick button[aria-pressed=true]{background:#ffd400;color:#111}
 .own{display:flex;gap:8px}.own input{flex:1;min-height:46px;padding:0 12px;border:1px solid var(--soft);border-radius:8px;background:var(--bg)}.own .btn{flex:none}
+
+.example{min-height:1.6em;font-weight:600}

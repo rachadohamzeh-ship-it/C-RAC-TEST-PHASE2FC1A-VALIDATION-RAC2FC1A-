@@ -7,18 +7,24 @@ export interface Edit { text: string; start: number; end: number }
  * Arabic words flip the visual order of the numbers after them ("rent - 10" would read "10 - rent").
  * An invisible left-to-right mark after the word keeps the sum in its written order.
  */
-export function keepOrder(text: string, caret: number): { text: string; caret: number } {
+export function keepOrder(text: string, caret: number, always = false): { text: string; caret: number } {
   let shift = 0, base = 0
   const out = text.split('\n').map(line => {
     const at = base
     base += line.length + 1
-    if (!/[\d$٠-٩۰-۹]/.test(line)) return line
+    if (!always && !/[\d$٠-٩۰-۹]/.test(line)) return line
     return line.replace(/[\u0600-\u06ff\u0750-\u077f]+(?=[ \t]*[^\u0600-\u06ff\u0750-\u077f\s\u200e])/g, (m, off: number) => {
       if (at + off + m.length <= caret) shift++
       return m + LRM
     })
   }).join('\n')
   return { text: out, caret: caret + shift }
+}
+
+/** Follows a function to its new name, wherever it is called. */
+export function renameCalls(text: string, from: string, to: string): string {
+  const name = from.split(' ').map(w => w.replace(/[^\p{L}\p{M}\p{N}_]/gu, '\\$&')).join('[ \\u200e]+')
+  return text.replace(new RegExp(`(?<![\\p{L}\\p{M}_]\\p{N}*)${name}(?=[ \\u200e]*\\()`, 'giu'), () => to)
 }
 
 export const stripMarks = (s: string) => s.replaceAll(LRM, '')

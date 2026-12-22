@@ -1,5 +1,5 @@
 import { expect, test } from 'vitest'
-import { action, backspace, deleteLine, followLines, insert, keepOrder, LRM, operator, paren, subtotal, type Edit } from '../src/edit'
+import { action, backspace, deleteLine, followLines, insert, keepOrder, LRM, operator, paren, renameCalls, subtotal, type Edit } from '../src/edit'
 
 const at = (s: string): Edit => { const i = s.indexOf('|'); return { text: s.replace('|', ''), start: i, end: i } }
 const show = (e: Edit) => e.text.slice(0, e.start) + '|' + e.text.slice(e.start)
@@ -80,4 +80,10 @@ test('a date starts the line as its label', async () => {
   const ed = await import('../src/edit')
   expect(ed.date(cursor('|'), '22/12/2026').text).toBe('22/12/2026: ')
   expect(ed.date(cursor('rent |'), '22/12/2026').text).toBe('rent 22/12/2026')
+})
+
+test('a renamed function is followed wherever it is called', () => {
+  expect(renameCalls('ربح\u200e(200) + 2ربح(5) ; ربح', 'ربح', 'مكسب')).toBe('مكسب\u200e(200) + 2مكسب(5) ; ربح')
+  expect(renameCalls('myربح(1) a1f(2) F (3) f', 'f', 'g')).toBe('myربح(1) a1f(2) g (3) f')
+  expect(renameCalls('net  price(1)', 'net price', 'n')).toBe('net  price(1)'.replace('net  price', 'n'))
 })

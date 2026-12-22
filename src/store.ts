@@ -1,5 +1,5 @@
 // Notes, settings and extensions, kept in this browser's localStorage.
-import type { Angle, Constant, Format, Rounding } from './engine'
+import type { Angle, Constant, Format, Rounding, UserFunction } from './engine'
 import { cleanKeypads, readyKeypads, type Keypad } from './keypads'
 import type { Lang } from './i18n'
 
@@ -19,7 +19,8 @@ export interface Settings extends Format {
   taxDecimals: number
   taxRounding: Rounding
 }
-export interface Extensions { constants: Extension[]; actions: Extension[] }
+export interface OwnFunction extends UserFunction { id: string }
+export interface Extensions { constants: Extension[]; actions: Extension[]; functions: OwnFunction[] }
 
 const ext = (o: Record<string, string>) => Object.entries(o).map(([name, value]) => ({ id: name.toLowerCase().replace(/\s/g, ''), name, value }))
 const defaultExtensions = (): Extensions => ({
@@ -28,6 +29,7 @@ const defaultExtensions = (): Extensions => ({
     twice: '*2', Triple: '*3', Quad: '*4', Quint: '*5', Sixtuple: '*6', Septuple: '*7', Octa: '*8', 'Nine T': '*9', Tenfold: '*10',
     Third: '/3', Fifth: '/5', Sixth: '/6', Seventh: '/7', Eighth: '/8', nineth: '/9', Drate: '$1',
   }),
+  functions: [],
 })
 const defaultSettings = (): Settings => ({
   decimals: 3, rounding: 'half', fixed: false, group: true,
@@ -75,7 +77,10 @@ function cleanSettings(x: unknown): Settings {
 function cleanExtensions(x: unknown): Extensions {
   const list = (v: unknown) => (Array.isArray(v) ? v : []).filter((e): e is Extension =>
     isObj(e) && typeof e.id === 'string' && typeof e.name === 'string' && typeof e.value === 'string').map(({ id, name, value }) => ({ id, name, value }))
-  return isObj(x) ? { constants: list(x.constants), actions: list(x.actions) } : defaultExtensions()
+  const functions = (v: unknown) => (Array.isArray(v) ? v : []).filter((e): e is OwnFunction =>
+    isObj(e) && typeof e.id === 'string' && typeof e.name === 'string' && !!e.name.trim() && typeof e.body === 'string'
+    && Array.isArray(e.params) && e.params.length > 0 && e.params.every(p => typeof p === 'string' && p.trim())).map(({ id, name, params, body }) => ({ id, name, params, body }))
+  return isObj(x) ? { constants: list(x.constants), actions: list(x.actions), functions: functions(x.functions) } : defaultExtensions()
 }
 
 const cleanTemplates = (x: unknown): Template[] => (Array.isArray(x) ? x : []).flatMap(v => {
@@ -126,6 +131,12 @@ export const sorted = () => [...notes.values()].sort((a, b) => b.updated - a.upd
 
 export const exportAll = () => JSON.stringify({ app: 'satr', version: 1, notes: sorted(), settings, extensions, keypads, templates }, null, 1)
 
+/** Entries of a backup, then ours that it doesn't have. */
+function merge<T extends { id: string; name: string }>(theirs: T[], ours: T[]): T[] {
+  const ids = new Set(theirs.map(e => e.id)), names = new Set(theirs.map(e => e.name.toLowerCase()))
+  return [...theirs, ...ours.filter(e => !ids.has(e.id) && !names.has(e.name.toLowerCase()))]
+}
+
 /** Adds the notes of a backup; where a note exists on both sides the newer one wins. */
 export function importAll(json: string): number {
   const data: unknown = JSON.parse(json)
@@ -140,16 +151,13 @@ export function importAll(json: string): number {
   if (data.settings) { settings = cleanSettings(data.settings); saveSettings() }
   if (data.extensions) {
     const theirs = cleanExtensions(data.extensions)
-    for (const kind of ['constants', 'actions'] as const) {
-      const ids = new Set(theirs[kind].map(e => e.id)), names = new Set(theirs[kind].map(e => e.name.toLowerCase()))
-      extensions[kind] = [...theirs[kind], ...extensions[kind].filter(e => !ids.has(e.id) && !names.has(e.name.toLowerCase()))]
+    extensions = {
+      constants: merge(theirs.constants, extensions.constants), actions: merge(theirs.actions, extensions.actions),
+      functions: merge(theirs.functions, extensions.functions),
     }
     saveExtensions()
   }
-  if (data.templates) {
-    const theirs = cleanTemplates(data.templates), ids = new Set(theirs.map(x => x.id)), names = new Set(theirs.map(x => x.name.toLowerCase()))
-    saveTemplates([...theirs, ...templates.filter(x => !ids.has(x.id) && !names.has(x.name.toLowerCase()))])
-  }
+  if (data.templates) saveTemplates(merge(cleanTemplates(data.templates), templates))
   if (data.keypads) saveKeypads(cleanKeypads(data.keypads))
   return n
 }

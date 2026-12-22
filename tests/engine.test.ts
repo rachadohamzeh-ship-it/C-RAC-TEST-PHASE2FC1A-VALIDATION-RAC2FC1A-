@@ -1,5 +1,5 @@
 import { expect, test, describe } from 'vitest'
-import { compute, format, type Format } from '../src/engine'
+import { checkFunction, compute, format, type Format } from '../src/engine'
 
 const F: Format = { decimals: 3, rounding: 'half', fixed: false, group: false }
 const C = [{ name: 'Half', value: '.5' }, { name: 'Quarter', value: '.25' }]
@@ -95,4 +95,39 @@ test('@ before or after a label', () => {
   expect(calc('rate: @ 4\n25 * $1').total).toBe('100')
   expect(calc('☑ @ rate: 4\n1').total).toBe('1')
   expect(calc('a@b.com: 4').total).toBe('4')
+})
+
+describe('functions of the user', () => {
+  const fn = (name: string, params: string, body: string) => ({ name, params: params.split(' '), body })
+  const FN = [fn('ربح', 'x', 'x * 0.15'), fn('margin', 'sell cost', '(sell - cost) / sell * 100'), fn('usd', 'x', 'x * $1'), fn('net price', 'x', 'x - ربح(x)'), fn('half', 'n', '2n * Quarter')]
+  const run = (text: string, functions = FN) => compute(text.split('\n'), new Set(), C, 'rad', functions).rows.map(r => r.error ? '!' + r.error : r.value ? format(r.value, F) : '')
+  test('calls', () => {
+    expect(run('ربح(200)')).toEqual(['30'])
+    expect(run('ربح\u200e(٢٠٠) + 5')).toEqual(['35'])
+    expect(run('margin(100, 80)\nMargin(100، 80)')).toEqual(['20', '20'])
+    expect(run('89500\nusd(2) + 1')).toEqual(['89500', '179001'])
+    expect(run('net price(200)\nربح(ربح(200))\n2ربح(100)\nhalf(10)')).toEqual(['170', '4.5', '30', '5'])
+    expect(run('sum(ربح(100), ربح(200))\ns = ربح(100)\ns * 2')).toEqual(['45', '15', '30'])
+    expect(run('ربح 200\nربح(')).toEqual(['200', ''])
+    expect(run('ربح(10 + 10%)\nربح(100')).toEqual(['1.65', '15'])
+  })
+  test('a name used in the note does not reach inside a function', () => {
+    expect(run('x = 7\ncost = 3\nربح(100)\nx')).toEqual(['7', '3', '15', '7'])
+  })
+  test('mistakes show', () => {
+    expect(run('margin(5)\nربح(1, 2)\nusd(1)')).toEqual(['!syntax', '!syntax', '!ref'])
+    expect(run('usd(3)')).toEqual(['!cycle'])
+    expect(run('f(1)', [fn('f', 'x', '1 / (x - 1)')])).toEqual(['!math'])
+    expect(run('f(1)\n2', [fn('f', 'x', 'g(x)'), fn('g', 'x', 'f(x)')])).toEqual(['!cycle', '2'])
+    const deep = Array.from({ length: 40 }, (_, i) => fn('f' + i, 'x', i ? `f${i - 1}(x) + f${i - 1}(x)` : 'x'))
+    expect(run('f39(1)\n3', deep)).toEqual(['!math', '3'])
+  })
+  test('checked before saving', () => {
+    const check = (params: string, body: string) => checkFunction(fn('new', params, body), FN, C)
+    for (const [p, b] of [['x', 'x * 0.15'], ['x', '= x + 10%'], ['بيع كلفة', '(بيع - كلفة) ÷ بيع'], ['x', '1 / (x - 1)'], ['x', '√x + sin(x) + sum($1, $3)'], ['x', 'margin(x, Half)']]) expect(check(p, b), b).toBe(null)
+    expect(check('x', 'x * tax')).toEqual({ word: 'tax' })
+    expect(check('x', 'x + Ans')).toEqual({ word: 'Ans' })
+    for (const b of ['x *', '(', 'x = 3', 'x 3', 'margin(x)', 'x * ()']) expect(check('x', b), b).toEqual({ error: 'syntax' })
+    expect(check('x', 'new(x)')).toEqual({ error: 'cycle' })
+  })
 })
