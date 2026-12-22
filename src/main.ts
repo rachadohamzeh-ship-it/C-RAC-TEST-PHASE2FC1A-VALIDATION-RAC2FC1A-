@@ -1,8 +1,10 @@
 import './style.css'
-import { compute, format, type Result } from './engine'
+import { compute as computeLines, format, FUNCTION_NAMES, normalize, withTax, type Num, type Result } from './engine'
 import * as ed from './edit'
 import { icon } from './icons'
 import { translator, type Key as TKey } from './i18n'
+import { COMMANDS, READY, readyKeypads, TEXT_CHOICES, type Code, type Command, type KeyDef, type Keypad, type ReadyId } from './keypads'
+import { convert, UNITS, type Group } from './units'
 import * as store from './store'
 import type { Extension, Note } from './store'
 
@@ -25,7 +27,8 @@ store.load()
 let t = translator(store.settings.lang)
 let note: Note
 let result: Result
-let mode: 'keys' | 'mine' | 'abc' | 'hidden' = 'keys'
+let mode: 'keys' | 'abc' | 'hidden' = 'keys'
+const compute = (n: Pick<Note, 'text' | 'excluded'>) => computeLines(n.text.split('\n'), new Set(n.excluded), store.extensions.constants, store.settings.angle)
 
 // ---------- layout ----------
 const app = document.getElementById('app')!
@@ -52,6 +55,7 @@ function applySettings() {
   root.dir = s.lang === 'ar' ? 'rtl' : 'ltr'
   if (s.theme === 'auto') delete root.dataset.theme; else root.dataset.theme = s.theme
   root.style.setProperty('--fs', { small: '18px', medium: '22px', large: '27px' }[s.size])
+  root.style.setProperty('--align', s.align)
   document.title = t('app')
   ta.setAttribute('aria-label', t('editor'))
   header.replaceChildren(iconBtn('menu', 'menu', openMenu), title, iconBtn('plus', 'newNote', () => { openNote(createNote()); ta.focus() }), iconBtn('gear', 'settings', openSettings))
@@ -72,7 +76,7 @@ function toast(msg: string) {
 /** Name shown for an unnamed note: its first line, or the comment on that line. */
 const firstLine = (n: Note) => {
   const l = ed.stripMarks(n.text).split('\n').find(l => l.trim())?.trim() ?? ''
-  return l.split('//').slice(1).join('//').trim() || l
+  return /(?:;|؛|\/\/)\s*(.+)$/.exec(l)?.[1].trim() || l.replace(/^[☐☑@\s]+/, '')
 }
 const titleOf = (n: Note) => n.name || firstLine(n) || t('untitled')
 
@@ -180,6 +184,13 @@ for (const type of ['copy', 'cut'] as const) ta.addEventListener(type, e => {
   if (type === 'cut') apply(ed.insert(s, ''))
 })
 
+// Tapping the box at the start of a line ticks or unticks it
+ta.addEventListener('click', e => {
+  const s = state(), b = ta.value.lastIndexOf('\n', s.start - 1) + 1
+  if (s.start !== s.end || s.start - b > 2 || !/[☐☑]/.test(ta.value[b] ?? '')) return
+  if (e.clientX < ta.getBoundingClientRect().left + parseFloat(getComputedStyle(ta).fontSize) * 1.5) apply(ed.checkbox(s))
+})
+
 const currentLine = () => ta.value.slice(0, ta.selectionStart).split('\n').length - 1
 function track() {
   lastCaret = ta.selectionStart
@@ -195,7 +206,7 @@ function reveal() { rowsEl.children[currentLine()]?.scrollIntoView({ block: 'nea
 const fitText = (s: string, room: number, size: number) => `font-size:${Math.min(size, room / (s.length * .64)).toFixed(1)}px`
 function render() {
   const lines = note.text.split('\n')
-  result = compute(lines, new Set(note.excluded), store.extensions.constants)
+  result = compute(note)
   const fs = parseFloat(getComputedStyle(scroll).fontSize), room = scroll.clientWidth * .36 - 21
   rowsEl.replaceChildren(...lines.map((line, i) => {
     const r = result.rows[i]
@@ -208,17 +219,17 @@ function render() {
     }
     c.append(line.slice(at) || (at ? '' : '\u200b'))
     const shown = r.error ? '؟' : r.value ? format(r.value, store.settings) : ''
-    return h('div', { class: 'row' + (r.subtotal ? ' sub' : '') },
+    return h('div', { class: 'row' + (r.subtotal ? ' sub' : '') + (r.skipped ? ' skip' : '') },
       h('button', { class: 'n', tabindex: '-1', 'aria-label': t('insertRef', '$' + (i + 1)), onclick: () => { apply(ed.insert(state(), '$' + (i + 1))); ta.focus({ preventScroll: true }) } }, String(i + 1)),
       c,
-      shown ? h('button', { style: fitText(shown, room, fs), class: 'r' + (r.error ? ' err' : r.excluded && !r.subtotal ? ' out' : ''), 'data-i': i }, shown) : h('div', { class: 'r' }))
+      shown ? h('button', { style: fitText(shown, room, fs), class: 'r' + (r.error ? ' err' : r.intermediate ? ' mid' : r.excluded && !r.subtotal ? ' out' : ''), 'data-i': i }, shown) : h('div', { class: 'r' }))
   }))
   const digits = String(lines.length).length
   document.documentElement.style.setProperty('--num', Math.max(36, 16 + digits * 13) + 'px')
   title.replaceChildren(h('bdi', {}, titleOf(note)))
   title.setAttribute('aria-label', `${t('rename')}: ${titleOf(note)}`)
   const total = format(result.total, store.settings)
-  totalEl.replaceChildren(h('small', {}, t('total')), h('b', { style: fitText(total, bar.clientWidth - 232, 24) }, total))
+  totalEl.replaceChildren(h('small', {}, t('total')), h('b', { style: fitText(total, bar.clientWidth - 180, 24) }, total))
   track()
 }
 
@@ -259,6 +270,13 @@ function dialog(kids: Node[], cls = ''): HTMLDialogElement {
 const btn = (label: string, onclick: () => void, cls = '') => h('button', { class: 'btn ' + cls, type: 'button', onclick }, label)
 const head = (text: string) => h('div', { class: 'head' }, h('h2', {}, text), h('button', { 'aria-label': t('done'), html: icon('close'), onclick: (e: Event) => (e.currentTarget as Element).closest('dialog')!.close() }))
 
+const setLine = (k: TKey, v: string) => h('div', { class: 'set' }, h('span', {}, t(k)), h('b', { dir: 'ltr' }, v))
+function taxLines(v: Num): Node[] {
+  const s = store.settings
+  if (!s.taxRate) return []
+  const f = { decimals: s.taxDecimals, rounding: s.taxRounding, fixed: s.fixed, group: s.group }, x = withTax(v, s.taxRate)
+  return [setLine('inc', format(x.inc, f)), setLine('exc', format(x.exc, f))]
+}
 function showResult(i: number) {
   const r = result.rows[i], ref = '$' + (i + 1)
   if (r.error) { toast(t(`e_${r.error}`)); return }
@@ -268,10 +286,11 @@ function showResult(i: number) {
     head(t('result', i + 1)),
     h('div', { class: 'big' }, shown),
     ...(full !== shown.replace(/,/g, '') ? [h('p', {}, t('exact') + ': ', h('bdi', { dir: 'ltr' }, full))] : []),
+    ...taxLines(r.value),
     h('div', { class: 'btns' },
       btn(t('copy'), () => { d.close(); copy(format(r.value!, { ...store.settings, group: false })) }, 'main'),
       btn(t('insertRef', ref), () => { d.close(); apply(ed.insert(state(), ref)); ta.focus() }),
-      !r.subtotal && btn(t(r.excluded ? 'include' : 'exclude'), () => { d.close(); toggle(i) })),
+      !r.subtotal && !r.intermediate && btn(t(r.excluded ? 'include' : 'exclude'), () => { d.close(); toggle(i) })),
   ])
 }
 function toggle(i: number) {
@@ -281,10 +300,9 @@ function toggle(i: number) {
 }
 function showTotal() {
   const avg = result.count ? result.total.div(result.count) : result.total
-  const line = (k: TKey, v: string) => h('div', { class: 'set' }, h('span', {}, t(k)), h('b', { dir: 'ltr' }, v))
   const d = dialog([
     head(t('total')), h('div', { class: 'big' }, format(result.total, store.settings)),
-    line('average', format(avg, store.settings)), line('count', String(result.count)),
+    setLine('average', format(avg, store.settings)), setLine('count', String(result.count)), ...taxLines(result.total),
     h('div', { class: 'btns' }, btn(t('copy'), () => { d.close(); copy(format(result.total, { ...store.settings, group: false })) }, 'main')),
   ])
 }
@@ -347,10 +365,12 @@ function openMenu() {
   fill()
 }
 function noteOptions(n: Note, refresh: () => void) {
+  const boxed = /^\s*[☐☑]/m.test(n.text)
   const d = dialog([head(titleOf(n)), h('div', { class: 'btns' },
     btn(t('rename'), () => { d.close(); renameNote(n, refresh) }),
     btn(t('duplicate'), () => { d.close(); store.saveNote({ ...n, id: store.newId(), updated: Date.now() }); refresh() }),
     btn(t('copy'), () => { d.close(); copy(asText(n)) }),
+    btn(t(boxed ? 'uncheckAll' : 'checkAll'), () => { d.close(); openNote(n); commit(n.text.split('\n').map(l => boxed ? l.replace(/^\s*[☐☑] ?/, '') : l.trim() ? '☑ ' + l : l).join('\n'), 0); refresh() }),
     btn(t('delete'), () => { d.close(); ask(t('confirmDelete', titleOf(n)), t('delete'), () => {
       store.removeNote(n.id)
       if (n.id === note.id) openNote(store.sorted()[0] ?? createNote())
@@ -359,7 +379,7 @@ function noteOptions(n: Note, refresh: () => void) {
 }
 /** The note with its results, for pasting into a message. */
 function asText(n: Note) {
-  const lines = n.text.split('\n'), r = compute(lines, new Set(n.excluded), store.extensions.constants)
+  const lines = n.text.split('\n'), r = compute(n)
   return lines.map((l, i) => ed.stripMarks(l) + (r.rows[i].value ? ' = ' + format(r.rows[i].value!, store.settings) : '')).join('\n').trimEnd()
     + `\n${t('total')}: ${format(r.total, store.settings)}`
 }
@@ -371,10 +391,10 @@ function openSettings() {
     store.saveSettings(); applySettings(); showWarning()
     if (reopen) { d.close(); openSettings() }
   }
-  const select = <K extends 'decimals' | 'rounding' | 'theme' | 'size' | 'lang'>(k: K, label: TKey, options: [string, string][]) =>
+  const select = <K extends 'decimals' | 'rounding' | 'theme' | 'size' | 'lang' | 'angle' | 'align' | 'taxDecimals' | 'taxRounding'>(k: K, label: TKey, options: [string, string][]) =>
     h('label', { class: 'set' }, t(label), h('select', { id: 's-' + k, onchange: (e: Event) => {
       const v = (e.target as HTMLSelectElement).value
-      Object.assign(s, { [k]: k === 'decimals' ? Number(v) : v })
+      Object.assign(s, { [k]: k === 'decimals' || k === 'taxDecimals' ? Number(v) : v })
       change(k === 'lang')
     } }, ...options.map(([v, l]) => h('option', { value: v, selected: String(s[k]) === v }, l))))
   const check = (k: 'fixed' | 'group' | 'vibrate', label: TKey) =>
@@ -394,14 +414,25 @@ function openSettings() {
       toast(t('restored', n))
     } catch { toast(t('badBackup')); return t('badBackup') }
   }
+  const roundings: [string, string][] = [['half', t('half')], ['down', t('down')], ['up', t('up')], ['even', t('even')]]
+  const places = (max: number) => Array.from({ length: max + 1 }, (_, i): [string, string] => [String(i), String(i)])
   const d = dialog([
     head(t('settings')),
-    h('h3', {}, t('mine')),
+    h('h3', {}, t('keypads')),
+    h('div', { class: 'btns', style: 'margin-top:8px' }, btn(t('keypads'), () => { d.close(); openKeypads() }, 'main')),
     h('div', { class: 'btns', style: 'margin-top:8px' }, btn(t('constants'), () => { d.close(); openExtensions('constants') }), btn(t('actions'), () => { d.close(); openExtensions('actions') })),
     h('h3', {}, t('calculation')),
-    select('decimals', 'decimals', Array.from({ length: 11 }, (_, i) => [String(i), String(i)])),
-    select('rounding', 'rounding', [['half', t('half')], ['down', t('down')], ['up', t('up')]]),
+    select('decimals', 'decimals', places(10)), select('rounding', 'rounding', roundings),
     check('fixed', 'fixed'), check('group', 'group'),
+    select('align', 'align', [['left', t('alignleft')], ['right', t('alignright')]]),
+    select('angle', 'angle', [['rad', t('rad')], ['deg', t('deg')]]),
+    h('h3', {}, t('tax')),
+    h('label', { class: 'set' }, t('taxRate'), h('input', { type: 'text', id: 's-tax', inputmode: 'decimal', dir: 'ltr', value: String(s.taxRate), onchange: (e: Event) => {
+      const box = e.target as HTMLInputElement, v = Number(normalize(box.value).trim())
+      if (v >= 0 && v <= 1000) { s.taxRate = v; change() }
+      box.value = String(s.taxRate)
+    } })),
+    select('taxDecimals', 'decimals', places(4)), select('taxRounding', 'rounding', roundings),
     h('h3', {}, t('appearance')),
     select('lang', 'language', [['ar', 'العربية'], ['en', 'English']]),
     select('theme', 'theme', [['auto', t('auto')], ['light', t('light')], ['dark', t('dark')]]),
@@ -456,22 +487,10 @@ function editExtension(kind: Kind, x: Extension | null, after: () => void) {
 interface Act { label?: string; icon?: string; aria?: TKey; run: () => void; repeat?: boolean }
 const buzz = () => { if (store.settings.vibrate) try { navigator.vibrate?.(12) } catch { /* not supported */ } }
 
-const type = (s: string, label = s): Act => ({ label, run: () => apply(ed.insert(state(), s), /^[\d.]+$/.test(s)) })
-const op = (s: string, label = s): Act => ({ label, run: () => apply(ed.operator(state(), s)) })
-const act = (name: string, aria: TKey, run: () => void, repeat = false): Act => ({ icon: name, aria, run, repeat })
 const useExt = (kind: Kind, x: Extension) => apply(kind === 'constants' ? ed.insert(state(), x.name) : ed.action(state(), x.value))
-const user = (id: string): Act | null => {
-  for (const kind of ['actions', 'constants'] as const) {
-    const x = store.extensions[kind].find(e => e.id === id)
-    if (x) return { label: x.name, run: () => useExt(kind, x) }
-  }
-  return null
-}
-function moveLeft() {
-  const s = state()
-  let c = s.start !== s.end ? s.start : Math.max(0, s.start - 1)
-  while (c > 0 && s.text[c] === ed.LRM) c--
-  ta.setSelectionRange(c, c)
+const go = (to: Parameters<typeof ed.move>[1], select = false) => {
+  const e = ed.move(state(), to, select)
+  ta.setSelectionRange(e.start, e.end)
   track(); reveal()
 }
 async function paste() {
@@ -485,53 +504,73 @@ function copySelection() {
 }
 const today = () => { const d = new Date(), p = (n: number) => String(n).padStart(2, '0'); return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}` }
 
-/** Rows of [tap, swipe up, swipe down], in the order the user keeps them in. */
-const layout = (): [Act, Act | null, Act | null][] => {
-  const un = act('undo', 'undo', undo), re = act('redo', 'redo', redo)
-  return [
-    [type('7'), user('septuple'), user('seventh')], [type('8'), user('octa'), user('eighth')], [type('9'), user('ninet'), user('nineth')],
-    [act('left', 'left', moveLeft, true), { label: 'ST', aria: 'subtotalWord', run: () => apply(ed.subtotal(state(), t('subtotalWord'))) }, type(' = ', '=')],
-    [act('back', 'backspace', () => apply(ed.backspace(state(), store.extensions.constants.map(c => c.name)), true), true),
-      act('clear', 'clear', () => commit('', 0)), act('delline', 'deletedLine', () => apply(ed.deleteLine(state())))],
-    [type('4'), user('quad'), user('quarter')], [type('5'), user('quint'), user('fifth')], [type('6'), user('sixtuple'), user('sixth')],
-    [op('*', '×'), user('drate'), act('space', 'space', () => apply(ed.insert(state(), ' ')))], [op('/', '÷'), type(' mod ', 'mod'), type('%')],
-    [type('1'), null, null], [type('2'), user('twice'), user('half')], [type('3'), user('triple'), user('third')],
-    [op('+'), un, re], [op('-', '−'), act('copy', 'copy', copySelection), act('paste', 'paste', paste)],
-    [type('000'), null, null], [type('0'), user('tenfold'), type('^')], [type('.'), type('$'), act('date', 'date', () => apply(ed.insert(state(), today())))],
-    [act('enter', 'enter', () => apply(ed.insert(state(), '\n'))), un, re],
-    [{ label: '( )', run: () => apply(ed.paren(state())) }, type('lkm_kml('  , 'lkm_kml'), type('; ', ';')],
-  ]
+const COMMAND: Record<Command, Act> = {
+  enter: { icon: 'enter', aria: 'enter', run: () => apply(ed.insert(state(), '\n')) },
+  back: { icon: 'back', aria: 'backspace', repeat: true, run: () => apply(ed.backspace(state(), [...store.extensions.constants.map(c => c.name), 'Ans', ...FUNCTION_NAMES.map(n => n + '(')]), true) },
+  clear: { icon: 'clear', aria: 'clear', run: () => commit('', 0) },
+  delline: { icon: 'delline', aria: 'deletedLine', run: () => apply(ed.deleteLine(state())) },
+  undo: { icon: 'undo', aria: 'undo', run: undo }, redo: { icon: 'redo', aria: 'redo', run: redo },
+  copy: { icon: 'copy', aria: 'copy', run: copySelection }, paste: { icon: 'paste', aria: 'paste', run: paste },
+  left: { icon: 'left', aria: 'left', repeat: true, run: () => go('left') }, right: { icon: 'right', aria: 'right', repeat: true, run: () => go('right') },
+  home: { icon: 'home', aria: 'home', run: () => go('home') }, end: { icon: 'end', aria: 'end', run: () => go('end') },
+  selleft: { icon: 'selleft', aria: 'selleft', run: () => go('left', true) }, selright: { icon: 'selright', aria: 'selright', run: () => go('right', true) },
+  space: { icon: 'space', aria: 'space', run: () => apply(ed.insert(state(), ' ')) }, date: { icon: 'date', aria: 'date', run: () => apply(ed.insert(state(), today())) },
+  check: { icon: 'check', aria: 'check', run: () => apply(ed.checkbox(state())) },
+  paren: { label: '( )', aria: 'paren', run: () => apply(ed.paren(state())) },
+  subtotal: { label: 'ST', aria: 'subtotal', run: () => apply(ed.subtotal(state(), t('subtotalWord'))) },
+}
+/** What a key code shows and does; null when it is empty or its constant was deleted. */
+function resolve(code: Code): Act | null {
+  if (!code) return null
+  const v = code.slice(2)
+  if (code[0] === 'c') return COMMAND[v as Command]
+  if (code[0] === 'o') return { label: ({ '*': '×', '/': '÷', '-': '−' } as Record<string, string>)[v] ?? v, run: () => apply(ed.operator(state(), v)) }
+  if (code[0] === 't') {
+    const label = v.trim()
+    return { label: label.length > 1 ? label.replace(/\($/, '') : label, run: () => apply(ed.insert(state(), v), /^[\d.]+$/.test(v)) }
+  }
+  for (const kind of ['actions', 'constants'] as const) {
+    const x = store.extensions[kind].find(e => e.id === v)
+    if (x) return { label: x.name, run: () => useExt(kind, x) }
+  }
+  return null
 }
 
 function face(tag: 'b' | 'i', a: Act | null) {
-  return a?.icon ? h(tag, { html: icon(a.icon) }) : h(tag, {}, a?.label ?? '')
+  const label = a?.label ?? ''
+  // Long names on the main face shrink so they fit a narrow phone
+  const small = tag === 'b' && label.length > 3 ? `font-size:${Math.max(12, 78 / label.length).toFixed(1)}px` : undefined
+  return a?.icon ? h(tag, { html: icon(a.icon) }) : h(tag, { style: small }, label)
 }
-function keyButton([main, up, down]: [Act, Act | null, Act | null], i: number) {
+function keyButton(codes: KeyDef, i: number, split: number) {
+  const [tap, up, down] = codes.map(resolve)
+  const main = tap ?? { label: '', run: () => {} }
   const names = [main, up, down].map(a => a ? (a.aria ? t(a.aria) : a.label!) : '')
-  const b = h('button', { class: 'key' + (i % 5 > 2 ? ' o' : ''), type: 'button', 'aria-label': names[0], title: names.filter(Boolean).join(' · ') },
+  const b = h('button', { class: 'key' + (i % 5 >= split ? ' o' : ''), type: 'button', 'aria-label': names[0], title: names.filter(Boolean).join(' · ') },
     face('i', up), face('b', main), face('i', down))
-  let y = 0, x = 0, dir = 0, active = false, timer = 0, repeated = false
+  let y = 0, x = 0, dir = 0, active = false, sideways = false, timer = 0, repeated = false
   const stop = () => { active = false; clearInterval(timer); clearTimeout(timer); b.classList.remove('on', 'up', 'dn') }
   b.addEventListener('pointerdown', e => {
     if (e.button) return
     try { b.setPointerCapture(e.pointerId) } catch { /* pointer already gone */ }
-    y = e.clientY; x = e.clientX; dir = 0; active = true; repeated = false
+    y = e.clientY; x = e.clientX; dir = 0; active = true; repeated = false; sideways = false
     b.classList.add('on')
     if (main.repeat) timer = window.setTimeout(() => {
-      timer = window.setInterval(() => { if (!dir) { repeated = true; main.run() } }, 70)
+      timer = window.setInterval(() => { if (!dir && !sideways) { repeated = true; main.run() } }, 70)
     }, 420)
   })
   b.addEventListener('pointermove', e => {
     if (!active) return
     const dy = e.clientY - y
+    sideways = Math.abs(e.clientX - x) > 18
     dir = Math.abs(dy) < 18 || Math.abs(dy) < Math.abs(e.clientX - x) ? 0 : dy < 0 && up ? -1 : dy > 0 && down ? 1 : 0
     b.classList.toggle('up', dir < 0)
     b.classList.toggle('dn', dir > 0)
   })
-  b.addEventListener('pointerup', () => {
+  b.addEventListener('pointerup', e => {
     if (!active) return
     stop()
-    if (repeated) return
+    if (repeated || isPageSwipe(e.clientX - x, e.clientY - y)) return
     buzz();
     (dir < 0 ? up! : dir > 0 ? down! : main).run()
     ta.focus({ preventScroll: true })
@@ -541,16 +580,161 @@ function keyButton([main, up, down]: [Act, Act | null, Act | null], i: number) {
   b.addEventListener('click', e => { if (e.detail === 0) main.run() })
   return b
 }
-pad.addEventListener('mousedown', e => e.preventDefault()) // keep the cursor in the note
+pad.addEventListener('mousedown', e => { if (!(e.target as Element).closest('input,select')) e.preventDefault() }) // keep the cursor in the note
+
+let padId = ''
+const enabled = () => store.keypads.filter(p => p.on)
+const padName = (p: Keypad) => p.name || t((READY as readonly string[]).includes(p.id) ? p.id as ReadyId : 'untitled')
+const isPageSwipe = (dx: number, dy: number) => enabled().length > 1 && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.5
+let swipe: { id: number; x: number; y: number } | null = null
+pad.addEventListener('pointerdown', e => { swipe = { id: e.pointerId, x: e.clientX, y: e.clientY } })
+pad.addEventListener('pointercancel', () => { swipe = null })
+pad.addEventListener('pointerup', e => {
+  const from = swipe
+  if (from?.id !== e.pointerId) return // another finger, while typing with two thumbs
+  swipe = null
+  const dx = e.clientX - from.x, dy = e.clientY - from.y
+  if (Math.hypot(dx, dy) < 10) {
+    // Browsers drop the click of a tap that comes right after a swipe: supply it if it doesn't arrive
+    const b = (e.target as Element).closest<HTMLButtonElement>('button:not(.key)')
+    if (!b) return
+    const timer = window.setTimeout(() => { b.removeEventListener('click', came); if (b.isConnected) b.click() }, 60)
+    const came = () => clearTimeout(timer)
+    b.addEventListener('click', came, { once: true })
+    return
+  }
+  if (!isPageSwipe(dx, dy)) return
+  const list = enabled(), i = list.findIndex(p => p.id === padId) + (e.clientX < from.x ? 1 : -1)
+  if (list[i]) { padId = list[i].id; renderPad() }
+})
 
 function renderPad() {
-  pad.hidden = mode === 'abc' || mode === 'hidden'
-  if (mode === 'mine') {
-    const one = (kind: Kind) => store.extensions[kind].map(x => h('button', { onclick: () => { buzz(); useExt(kind, x); ta.focus({ preventScroll: true }) } }, h('span', { dir: 'auto' }, x.name), h('small', { dir: 'ltr' }, x.value)))
-    pad.replaceChildren(h('div', { class: 'mine' }, ...one('constants'), ...one('actions'),
-      h('button', { class: 'add', onclick: () => editExtension('constants', null, () => {}) }, t('newConst')),
-      h('button', { class: 'add', onclick: () => editExtension('actions', null, () => {}) }, t('newAct'))))
-  } else pad.replaceChildren(h('div', { class: 'keys' }, ...layout().map(keyButton)))
+  pad.hidden = mode !== 'keys'
+  const list = enabled(), p = list.find(x => x.id === padId) ?? list[0]
+  padId = p.id
+  const page = h('div', { id: 'page' }, p.kind === 'units' ? unitsPage() : p.kind === 'ext' ? extPage()
+    : h('div', { class: 'keys' }, ...p.keys.map((k, i) => keyButton(k, i, p.split))))
+  pad.replaceChildren(page, ...(list.length > 1 ? [h('div', { id: 'dots' }, ...list.map(x =>
+    h('button', { 'aria-label': padName(x), title: padName(x), 'aria-current': String(x === p), onclick: () => { padId = x.id; renderPad() } })))] : []))
+}
+function extPage() {
+  const one = (kind: Kind) => store.extensions[kind].map(x => h('button', { onclick: () => { buzz(); useExt(kind, x); ta.focus({ preventScroll: true }) } }, h('span', { dir: 'auto' }, x.name), h('small', { dir: 'ltr' }, x.value)))
+  return h('div', { class: 'mine' }, ...one('constants'), ...one('actions'),
+    h('button', { class: 'add', onclick: () => editExtension('constants', null, () => {}) }, t('newConst')),
+    h('button', { class: 'add', onclick: () => editExtension('actions', null, () => {}) }, t('newAct')))
+}
+
+let unitGroup: Group = 'length'
+const unitFrom: Partial<Record<Group, string>> = {}
+/** Starts from the result of the current line; tapping a row puts that value in the note. */
+function unitsPage() {
+  const here = result?.rows[currentLine()]?.value
+  const input = h('input', { id: 'u-value', inputmode: 'decimal', dir: 'ltr', autocomplete: 'off', 'aria-label': t('value'), value: here ? format(here, { decimals: 10, rounding: 'half', fixed: false, group: false }) : '1', oninput: () => fill(), onfocus: () => input.select() })
+  const unit = h('select', { id: 'u-unit', dir: 'ltr', 'aria-label': t('unit'), onchange: () => { unitFrom[unitGroup] = unit.value; fill() } })
+  const list = h('div', { class: 'conv' })
+  const fill = () => {
+    const v = normalize(input.value).replace(/[\s,]/g, '')
+    const ok = /^-?(\d+\.?\d*|\.\d+)$/.test(v)
+    list.replaceChildren(...UNITS[unitGroup].filter(([u]) => u !== unit.value).map(([u]) => {
+      const r = ok ? convert(v, unitGroup, unit.value, u) : ''
+      const [int, frac] = r.split('.')
+      const shown = int.replace(/\B(?=(\d{3})+$)/g, ',') + (frac ? '.' + frac : '')
+      return h('button', { disabled: !ok, title: t('insert'), onclick: () => { buzz(); apply(ed.insert(state(), r)); ta.focus({ preventScroll: true }) } }, h('b', {}, shown || '—'), h('span', {}, u))
+    }))
+  }
+  const groups = h('div', { class: 'groups' })
+  const pick = (g: Group) => {
+    unitGroup = g
+    groups.replaceChildren(...(Object.keys(UNITS) as Group[]).map(x => h('button', { 'aria-pressed': String(x === g), onclick: () => pick(x) }, t(x))))
+    unit.replaceChildren(...UNITS[g].map(([u]) => h('option', { value: u, selected: u === unitFrom[g] }, u)))
+    fill()
+  }
+  pick(unitGroup)
+  return h('div', { class: 'units' }, groups, h('div', { class: 'from' }, input, unit), list)
+}
+
+// ---------- keypad manager and editor ----------
+function openKeypads() {
+  const list = h('ul', { class: 'list pads' })
+  const save = (next: Keypad[]) => { store.saveKeypads(next); showWarning(); renderPad(); fill() }
+  const replace = (p: Keypad) => save(store.keypads.some(x => x.id === p.id) ? store.keypads.map(x => x.id === p.id ? p : x) : [...store.keypads, p])
+  const fill = () => list.replaceChildren(...store.keypads.map((p, i) => h('li', {},
+    h('button', { style: 'order:1', onclick: () => p.kind === 'keys' ? editKeypad(p, replace) : options(p) }, h('span', { dir: 'auto' }, padName(p))),
+    h('input', { type: 'checkbox', id: 'pad-' + p.id, checked: p.on, 'aria-label': padName(p), onchange: (e: Event) => {
+      const on = (e.target as HTMLInputElement).checked
+      if (!on && enabled().length === 1) { (e.target as HTMLInputElement).checked = true; toast(t('lastPad')); return }
+      save(store.keypads.map(x => x === p ? { ...p, on } : x))
+    } }),
+    h('button', { class: 'ico', style: `order:2${i ? '' : ';visibility:hidden'}`, 'aria-label': t('moveUp') + ': ' + padName(p), html: icon('up'), onclick: () => {
+      const next = [...store.keypads]
+      next.splice(i - 1, 2, p, next[i - 1])
+      save(next)
+    } }),
+    h('button', { class: 'ico', style: 'order:3', 'aria-label': t('edit') + ': ' + padName(p), html: icon('more'), onclick: () => options(p) }))))
+  const options = (p: Keypad) => {
+    const ready = readyKeypads().find(r => r.id === p.id)
+    const d = dialog([head(padName(p)), h('div', { class: 'btns' },
+      p.kind === 'keys' && btn(t('editPad'), () => { d.close(); editKeypad(p, replace) }, 'main'),
+      p.kind === 'keys' && btn(t('duplicate'), () => { d.close(); replace({ ...p, id: store.newId(), name: t('padCopy', padName(p)), on: true }) }),
+      !!ready && p.kind === 'keys' && btn(t('reset'), () => { d.close(); ask(t('confirmReset', padName(p)), t('reset'), () => replace({ ...ready, on: p.on })) }),
+      !ready && btn(t('delete'), () => { d.close(); ask(t('confirmDelete', padName(p)), t('delete'), () => {
+        const rest = store.keypads.filter(x => x.id !== p.id)
+        save(rest.some(x => x.on) ? rest : rest.map(x => x.id === 'mine' ? { ...x, on: true } : x))
+      }) }, 'bad'))])
+  }
+  dialog([head(t('keypads')), h('p', {}, t('keypadsHint')), list,
+    h('div', { class: 'btns' }, btn(t('newPad'), () => editKeypad({ ...readyKeypads()[1], id: store.newId(), name: '', on: true }, replace), 'main'))])
+  fill()
+}
+
+function editKeypad(original: Keypad, save: (p: Keypad) => void) {
+  const p: Keypad = structuredClone(original)
+  let at = -1, dirty = false
+  const ready = (READY as readonly string[]).includes(p.id)
+  const name = h('input', { id: 'pad-name', value: p.name || (ready ? padName(p) : ''), dir: 'auto', autocomplete: 'off', oninput: () => { dirty = true } })
+  const slots = h('div', { class: 'slots' }), grid = h('div', { class: 'keys' })
+  const range = h('input', { type: 'range', id: 'pad-split', min: 0, max: 5, step: 1, value: String(p.split), oninput: () => { p.split = Number(range.value); dirty = true; draw() } })
+  const draw = () => {
+    slots.replaceChildren(...([[1, 'swipeUp'], [0, 'tap'], [2, 'swipeDown']] as [0 | 1 | 2, TKey][]).map(([slot, label]) =>
+      h('button', { type: 'button', disabled: at < 0, onclick: () => pickCode(p.keys[at][slot], c => { p.keys[at][slot] = c; dirty = true; draw() }) },
+        h('small', {}, t(label)), face('b', at < 0 ? null : resolve(p.keys[at][slot])))))
+    grid.replaceChildren(...p.keys.map((k, i) => {
+      const [tap, up, down] = k.map(resolve)
+      return h('button', { type: 'button', class: 'key' + (i % 5 >= p.split ? ' o' : '') + (i === at ? ' sel' : ''), 'aria-pressed': String(i === at), 'aria-label': (tap?.aria ? t(tap.aria) : tap?.label) || t('none'), onclick: () => { at = i; draw() } },
+        face('i', up), face('b', tap), face('i', down))
+    }))
+  }
+  const leave = () => { if (dirty) ask(t('discard'), t('discardYes'), () => d.close()); else d.close() }
+  const d = dialog([
+    h('label', { class: 'field' }, t('padName'), name), h('p', { style: 'margin-bottom:8px' }, t('pickKey')), slots,
+    h('label', { class: 'range' }, h('span', {}, t('split')), range), h('div', { class: 'edit' }, grid),
+    h('div', { class: 'btns' }, btn(t('save'), () => {
+      const n = name.value.trim()
+      p.name = ready && n === t(p.id as ReadyId) ? '' : n || (ready ? '' : t('newPad'))
+      d.close()
+      save(p)
+    }, 'main'), btn(t('cancel'), leave)),
+  ], 'full')
+  d.addEventListener('cancel', e => { e.preventDefault(); leave() })
+  draw()
+}
+
+/** Chooser for what one slot of a key does. */
+function pickCode(current: Code, done: (c: Code) => void) {
+  const pick = (c: Code) => { d.close(); done(c) }
+  const option = (c: Code) => {
+    const a = resolve(c)
+    return h('button', { type: 'button', 'aria-pressed': String(c === current), onclick: () => pick(c) }, a?.icon ? h('span', { html: icon(a.icon) }) : null, a ? (a.icon ? t(a.aria!) : a.label!) : t('none'))
+  }
+  const group = (label: TKey, codes: Code[]) => codes.length ? [h('h3', {}, t(label)), h('div', { class: 'pick' }, ...codes.map(option))] : []
+  const own = h('input', { id: 'own', dir: 'ltr', autocomplete: 'off', autocapitalize: 'off', 'aria-label': t('custom'), value: current?.startsWith('t:') ? current.slice(2) : '' })
+  const d = dialog([
+    head(t('use')), h('div', { class: 'pick' }, option(null)),
+    ...group('actions', store.extensions.actions.map(x => 'x:' + x.id)), ...group('constants', store.extensions.constants.map(x => 'x:' + x.id)),
+    ...group('numbers', TEXT_CHOICES.numbers), ...group('symbols', TEXT_CHOICES.symbols),
+    ...group('commands', COMMANDS.map(c => 'c:' + c)), ...group('functions', TEXT_CHOICES.functions),
+    h('h3', {}, t('custom')), h('form', { class: 'own', onsubmit: (e: Event) => { e.preventDefault(); if (own.value.trim()) pick('t:' + own.value) } }, own, h('button', { class: 'btn main' }, t('use'))),
+  ])
 }
 function setMode(m: typeof mode) {
   mode = m
@@ -562,9 +746,8 @@ function setMode(m: typeof mode) {
   reveal()
 }
 function renderBar() {
-  const tab = (m: typeof mode, label: string, aria: string, html?: string) =>
-    h('button', { 'aria-pressed': String(mode === m), 'aria-label': aria, title: aria, ...(html ? { html } : {}), onclick: () => setMode(m) }, ...(html ? [] : [label]))
-  bar.replaceChildren(tab('keys', '123', '123'), tab('mine', '', t('mine'), icon('star')), tab('abc', 'ABC', 'ABC'),
+  const tab = (m: typeof mode, label: string) => h('button', { 'aria-pressed': String(mode === m), onclick: () => setMode(m) }, label)
+  bar.replaceChildren(tab('keys', '123'), tab('abc', 'ABC'),
     h('button', { 'aria-label': t(mode === 'hidden' ? 'show' : 'hide'), title: t(mode === 'hidden' ? 'show' : 'hide'), html: icon('down'), onclick: () => setMode(mode === 'hidden' ? 'keys' : 'hidden') }), totalEl)
 }
 
@@ -587,7 +770,6 @@ const last = store.lastOpen()
 let first = (last && store.notes.get(last)) || store.sorted()[0]
 if (!first) {
   first = createNote(ed.keepOrder(t('sample'), 0).text)
-  first.excluded = [0]
 }
 openNote(first)
 showWarning()

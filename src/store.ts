@@ -1,5 +1,6 @@
 // Notes, settings and extensions, kept in this browser's localStorage.
-import type { Constant, Format } from './engine'
+import type { Angle, Constant, Format, Rounding } from './engine'
+import { cleanKeypads, readyKeypads, type Keypad } from './keypads'
 import type { Lang } from './i18n'
 
 export interface Note { id: string; name: string; text: string; excluded: number[]; updated: number }
@@ -9,6 +10,11 @@ export interface Settings extends Format {
   theme: 'auto' | 'light' | 'dark'
   size: 'small' | 'medium' | 'large'
   vibrate: boolean
+  angle: Angle
+  align: 'left' | 'right'
+  taxRate: number
+  taxDecimals: number
+  taxRounding: Rounding
 }
 export interface Extensions { constants: Extension[]; actions: Extension[] }
 
@@ -23,9 +29,10 @@ const defaultExtensions = (): Extensions => ({
 const defaultSettings = (): Settings => ({
   decimals: 3, rounding: 'half', fixed: false, group: true,
   lang: /^en/i.test(navigator.language) ? 'en' : 'ar', theme: 'auto', size: 'medium', vibrate: true,
+  angle: 'rad', align: 'right', taxRate: 0, taxDecimals: 0, taxRounding: 'half',
 })
 
-const NOTE = 'satr:note:', SETTINGS = 'satr:settings', EXT = 'satr:extensions', OPEN = 'satr:open'
+const NOTE = 'satr:note:', SETTINGS = 'satr:settings', EXT = 'satr:extensions', PADS = 'satr:keypads', OPEN = 'satr:open'
 export let failed = false
 
 function read(key: string): unknown {
@@ -45,6 +52,7 @@ function cleanNote(x: unknown): Note | null {
     updated: typeof x.updated === 'number' ? x.updated : 0,
   }
 }
+const ROUNDINGS = ['half', 'down', 'up', 'even'] as const
 function cleanSettings(x: unknown): Settings {
   const d = defaultSettings()
   if (!isObj(x)) return d
@@ -52,10 +60,13 @@ function cleanSettings(x: unknown): Settings {
   const bool = (v: unknown, or: boolean) => typeof v === 'boolean' ? v : or
   return {
     decimals: Number.isInteger(x.decimals) && (x.decimals as number) >= 0 && (x.decimals as number) <= 10 ? x.decimals as number : d.decimals,
-    rounding: pick(x.rounding, ['half', 'down', 'up'] as const, d.rounding),
+    rounding: pick(x.rounding, ROUNDINGS, d.rounding),
     fixed: bool(x.fixed, d.fixed), group: bool(x.group, d.group),
     lang: pick(x.lang, ['ar', 'en'] as const, d.lang), theme: pick(x.theme, ['auto', 'light', 'dark'] as const, d.theme),
     size: pick(x.size, ['small', 'medium', 'large'] as const, d.size), vibrate: bool(x.vibrate, d.vibrate),
+    angle: pick(x.angle, ['rad', 'deg'] as const, d.angle), align: pick(x.align, ['left', 'right'] as const, d.align),
+    taxRate: typeof x.taxRate === 'number' && x.taxRate >= 0 && x.taxRate <= 1000 ? x.taxRate : d.taxRate,
+    taxDecimals: pick(x.taxDecimals, [0, 1, 2, 3, 4], d.taxDecimals), taxRounding: pick(x.taxRounding, ROUNDINGS, d.taxRounding),
   }
 }
 function cleanExtensions(x: unknown): Extensions {
@@ -69,10 +80,12 @@ export const newId = () => Date.now().toString(36) + Math.random().toString(36).
 export const notes = new Map<string, Note>()
 export let settings = defaultSettings()
 export let extensions = defaultExtensions()
+export let keypads = readyKeypads()
 
 export function load() {
   settings = cleanSettings(read(SETTINGS))
   extensions = cleanExtensions(read(EXT))
+  keypads = cleanKeypads(read(PADS))
   try {
     for (const k of Object.keys(localStorage)) if (k.startsWith(NOTE)) {
       const n = cleanNote(read(k))
@@ -90,11 +103,12 @@ export function saveNote(n: Note) { notes.set(n.id, n); write(NOTE + n.id, n) }
 export function removeNote(id: string) { notes.delete(id); try { localStorage.removeItem(NOTE + id) } catch { failed = true } }
 export const saveSettings = () => write(SETTINGS, settings)
 export const saveExtensions = () => write(EXT, extensions)
+export const saveKeypads = (list: Keypad[]) => { keypads = list; write(PADS, list) }
 export const lastOpen = () => read(OPEN) as string | null
 export const setOpen = (id: string) => write(OPEN, id)
 export const sorted = () => [...notes.values()].sort((a, b) => b.updated - a.updated)
 
-export const exportAll = () => JSON.stringify({ app: 'satr', version: 1, notes: sorted(), settings, extensions }, null, 1)
+export const exportAll = () => JSON.stringify({ app: 'satr', version: 1, notes: sorted(), settings, extensions, keypads }, null, 1)
 
 /** Adds the notes of a backup; where a note exists on both sides the newer one wins. */
 export function importAll(json: string): number {
@@ -116,5 +130,6 @@ export function importAll(json: string): number {
     }
     saveExtensions()
   }
+  if (data.keypads) saveKeypads(cleanKeypads(data.keypads))
   return n
 }

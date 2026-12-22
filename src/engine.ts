@@ -4,22 +4,27 @@ import Decimal from 'decimal.js'
 const D = Decimal.clone({ precision: 34, maxE: 5000, minE: -5000 })
 export type Num = Decimal
 
-export type Rounding = 'half' | 'down' | 'up'
+export type Rounding = 'half' | 'down' | 'up' | 'even'
+export type Angle = 'rad' | 'deg'
 export interface Format { decimals: number; rounding: Rounding; fixed: boolean; group: boolean }
 export type ErrorCode = 'syntax' | 'ref' | 'cycle' | 'math'
-export type SpanKind = 'num' | 'op' | 'ref' | 'name' | 'fn' | 'text' | 'comment' | 'subtotal'
+export type SpanKind = 'num' | 'op' | 'ref' | 'name' | 'fn' | 'text' | 'comment' | 'subtotal' | 'box'
 export interface Span { start: number; end: number; kind: SpanKind }
 export interface Row {
   value: Num | null
   error: ErrorCode | null
   subtotal: boolean
   excluded: boolean
+  /** "@" line: calculated, but left out of totals */
+  intermediate: boolean
+  /** unticked checkbox: not calculated */
+  skipped: boolean
   spans: Span[]
 }
 export interface Result { rows: Row[]; total: Num; count: number }
 
 interface Token {
-  t: 'num' | 'ref' | 'name' | 'fn' | 'op'
+  t: 'num' | 'ref' | 'name' | 'fn' | 'ans' | 'op'
   start: number
   end: number
   op?: string
@@ -35,17 +40,61 @@ class CalcError extends Error {
   constructor(readonly code: ErrorCode) { super(code) }
 }
 
-const FUNCTIONS: Record<string, (args: Num[]) => Num> = {
+const PI = D.acos(-1)
+const HALF_TURN = new D(180)
+type Fn = (args: Num[], angle: Angle) => Num
+const fromAngle = (x: Num, a: Angle) => a === 'deg' ? x.mul(PI).div(HALF_TURN) : x
+const toAngle = (x: Num, a: Angle) => a === 'deg' ? x.mul(HALF_TURN).div(PI) : x
+const single = (f: (x: Num) => Num): Fn => a => one(a, f)
+/** sin(π) should be 0, not 1e-34 */
+const settle = (x: Num) => x.toDecimalPlaces(30)
+const rounder = (mode: Decimal.Rounding): Fn => a => {
+  if (a.length !== 1 && a.length !== 2) throw new CalcError('syntax')
+  const places = a[1]?.toNumber() ?? 0
+  if (!Number.isInteger(places) || Math.abs(places) > 30) throw new CalcError('math')
+  const shift = new D(10).pow(places)
+  return a[0].mul(shift).toDecimalPlaces(0, mode).div(shift)
+}
+function factorial(n: Num): Num {
+  if (!n.isInteger() || n.isNeg() || n.gt(1000)) throw new CalcError('math')
+  let v = new D(1)
+  for (let i = 2; i <= n.toNumber(); i++) v = v.mul(i)
+  return v
+}
+function choose(a: Num[], ordered: boolean): Num {
+  if (a.length !== 2) throw new CalcError('syntax')
+  const [n, k] = a
+  if (!n.isInteger() || !k.isInteger() || k.isNeg() || n.lt(k) || k.gt(1000)) throw new CalcError('math')
+  let v = new D(1)
+  for (let i = 0; i < k.toNumber(); i++) v = v.mul(n.sub(i))
+  return ordered ? v : v.div(factorial(k)).toDecimalPlaces(0)
+}
+
+const FUNCTIONS: Record<string, Fn> = {
   // L/100km <-> km/L is the same operation in both directions
-  lkm_kml: a => one(a, x => new D(100).div(x)),
-  sqrt: a => one(a, x => x.sqrt()),
-  abs: a => one(a, x => x.abs()),
-  round: a => a.length === 2
-    ? a[0].toDecimalPlaces(Math.max(0, Math.min(30, a[1].toNumber() | 0)), D.ROUND_HALF_UP)
-    : one(a, x => x.toDecimalPlaces(0, D.ROUND_HALF_UP)),
+  lkm_kml: single(x => new D(100).div(x)),
+  sin: (a, g) => one(a, x => settle(fromAngle(x, g).sin())),
+  cos: (a, g) => one(a, x => settle(fromAngle(x, g).cos())),
+  tan: (a, g) => one(a, x => {
+    const y = fromAngle(x, g), c = settle(y.cos())
+    if (c.isZero()) throw new CalcError('math')
+    return settle(y.sin().div(c))
+  }),
+  asin: (a, g) => one(a, x => settle(toAngle(x.asin(), g))),
+  acos: (a, g) => one(a, x => settle(toAngle(x.acos(), g))),
+  atan: (a, g) => one(a, x => settle(toAngle(x.atan(), g))),
+  sinh: single(x => x.sinh()), cosh: single(x => x.cosh()), tanh: single(x => x.tanh()),
+  log: single(x => x.log(10)), log2: single(x => x.log(2)), ln: single(x => x.ln()), exp: single(x => x.exp()),
+  sqrt: single(x => x.sqrt()), cbrt: single(x => x.cbrt()), abs: single(x => x.abs()),
+  round: rounder(D.ROUND_HALF_UP), rhup: rounder(D.ROUND_HALF_UP), rup: rounder(D.ROUND_UP), rdown: rounder(D.ROUND_DOWN),
+  ceil: rounder(D.ROUND_CEIL), floor: rounder(D.ROUND_FLOOR),
+  npr: a => choose(a, true), ncr: a => choose(a, false),
   min: a => D.min(...some(a)),
   max: a => D.max(...some(a)),
+  sum: a => some(a).reduce((x, y) => x.add(y)),
+  avg: a => some(a).reduce((x, y) => x.add(y)).div(a.length),
 }
+export const FUNCTION_NAMES = [...Object.keys(FUNCTIONS).filter(n => n !== 'npr' && n !== 'ncr'), 'nPr', 'nCr', '√']
 function some(a: Num[]) { if (!a.length) throw new CalcError('syntax'); return a }
 function one(a: Num[], f: (x: Num) => Num) {
   if (a.length !== 1) throw new CalcError('syntax')
@@ -63,13 +112,15 @@ const SPACE = /\s+/y
 
 /** Same-length normalisation, so offsets still match the original text. */
 export function normalize(s: string): string {
-  return s.replace(/[\u200e\u200f٠-٩۰-۹٫٬،×÷−]/g, c => {
+  return s.replace(/[\u200e\u200f٠-٩۰-۹٫٬،؛٪×÷−]/g, c => {
     const n = c.charCodeAt(0)
     if (n >= 0x660 && n <= 0x669) return String(n - 0x660)
     if (n >= 0x6f0 && n <= 0x6f9) return String(n - 0x6f0)
     switch (c) {
       case '٫': return '.'
       case '٬': case '،': return ','
+      case '؛': return ';'
+      case '٪': return '%'
       case '×': return '*'
       case '÷': return '/'
       case '−': return '-'
@@ -144,6 +195,7 @@ function tokenize(s: string, from: number, names: Names): { tokens: Token[]; spa
     }
     if ((m = exec(WORD, s, i))) {
       const w = m[0].toLowerCase(), end = i + m[0].length
+      if (w === 'ans') { add({ t: 'ans' }, end, 'ref'); continue }
       if (w === 'mod') { add({ t: 'op', op: 'mod' }, end, 'op'); continue }
       if (Object.hasOwn(FUNCTIONS, w) && /^\s*\(/.test(s.slice(end))) {
         add({ t: 'fn', fn: w }, end, 'fn'); continue
@@ -151,10 +203,11 @@ function tokenize(s: string, from: number, names: Names): { tokens: Token[]; spa
       text(end); continue
     }
     const c = s[i]
-    if ('+-*/^%(),;='.includes(c)) {
+    if (c === '√') { add({ t: 'fn', fn: 'sqrt' }, i + 1, 'fn'); continue }
+    if ('+-*/^%!(),='.includes(c)) {
       if (c === '(') parens.push(tokens.at(-1)?.t === 'fn')
       if (c === ')') parens.pop()
-      add({ t: 'op', op: c === ';' ? ',' : c }, i + 1, 'op')
+      add({ t: 'op', op: c }, i + 1, 'op')
       continue
     }
     text(i + (s.codePointAt(i)! > 0xffff ? 2 : 1))
@@ -177,7 +230,15 @@ function trimTokens(tokens: Token[]): Token[] {
   return t.slice(0, end)
 }
 
-function evaluate(tokens: Token[], lookup: (line: number) => Num): Num {
+interface Env {
+  lookup(line: number): Num
+  /** counted values of lines from..to */
+  range(from: number, to: number): Num[]
+  ans(): Num
+  angle: Angle
+}
+
+function evaluate(tokens: Token[], { lookup, range, ans, angle }: Env): Num {
   let p = 0
   const peek = () => tokens[p]?.op
   const eat = (op: string) => peek() === op ? (p++, true) : false
@@ -209,7 +270,7 @@ function evaluate(tokens: Token[], lookup: (line: number) => Num): Num {
     let { v, pct } = unary()
     for (;;) {
       const n = tokens[p]
-      if (!n || n.gap || !(n.t === 'name' || n.t === 'ref' || n.t === 'fn' || n.op === '(')) return { v, pct }
+      if (!n || n.gap || !(n.t === 'name' || n.t === 'ref' || n.t === 'fn' || n.t === 'ans' || n.op === '(')) return { v, pct }
       v = v.mul(power().v)
       pct = false
     }
@@ -222,7 +283,11 @@ function evaluate(tokens: Token[], lookup: (line: number) => Num): Num {
   function power(): { v: Num; pct: boolean } {
     const base = primary()
     let v = base, pct = false
-    while (eat('%')) { v = v.div(100); pct = true }
+    for (;;) {
+      if (eat('!')) { v = factorial(v); pct = false }
+      else if (eat('%')) { v = v.div(100); pct = true }
+      else break
+    }
     if (eat('^')) return { v: v.pow(unary().v), pct: false }
     return { v, pct }
   }
@@ -232,12 +297,22 @@ function evaluate(tokens: Token[], lookup: (line: number) => Num): Num {
     if (t.t === 'num') return t.value!
     if (t.t === 'ref') return lookup(t.line!)
     if (t.t === 'name') return t.value ?? lookup(t.line!)
+    if (t.t === 'ans') return ans()
     if (t.t === 'fn') {
+      // √16 works without brackets
+      if (peek() !== '(' && t.end - t.start === 1) return FUNCTIONS.sqrt([primary()], angle)
       if (!eat('(')) throw new CalcError('syntax')
+      // sum($1, $3) covers every line from 1 to 3
+      const [x, sep, y, close] = tokens.slice(p, p + 4)
+      if ((t.fn === 'sum' || t.fn === 'avg') && x?.t === 'ref' && sep?.op === ',' && y?.t === 'ref' && (!close || close.op === ')')) {
+        p += 4
+        const all = range(Math.min(x.line!, y.line!), Math.max(x.line!, y.line!))
+        return t.fn === 'sum' ? all.reduce((a, b) => a.add(b), new D(0)) : FUNCTIONS.avg(all, angle)
+      }
       const args: Num[] = []
       do args.push(add()); while (eat(','))
       if (!eat(')') && p < tokens.length) throw new CalcError('syntax')
-      return FUNCTIONS[t.fn!](args)
+      return FUNCTIONS[t.fn!](args, angle)
     }
     if (t.op === '(') {
       const v = add()
@@ -255,37 +330,56 @@ function evaluate(tokens: Token[], lookup: (line: number) => Num): Num {
 
 export interface Constant { name: string; value: string }
 
-export function compute(lines: string[], excluded: ReadonlySet<number>, constants: Constant[]): Result {
+export function compute(lines: string[], excluded: ReadonlySet<number>, constants: Constant[], angle: Angle = 'rad'): Result {
   const names = new Names()
+  names.set('π', { value: PI })
+  names.set('pi', { value: PI })
   for (const c of constants) {
     try { names.set(c.name, { value: new D(normalize(c.value).replace(/[\s,]/g, '')) }) } catch { /* invalid constant */ }
   }
 
   const parsed: Token[][] = []
   const rows: Row[] = lines.map((raw, i) => {
-    const row: Row = { value: null, error: null, subtotal: false, excluded: excluded.has(i), spans: [] }
+    const row: Row = { value: null, error: null, subtotal: false, excluded: excluded.has(i), intermediate: false, skipped: false, spans: [] }
     const full = normalize(raw)
-    const cut = full.indexOf('//')
+    const cut = full.search(/;|\/\//)
     const s = cut < 0 ? full : full.slice(0, cut)
     let tokens: Token[] = []
-    if (SUBTOTAL.test(s)) {
+    let from = 0
+    const box = /^\s*([☐☑])/.exec(s)
+    if (box) {
+      from = box[0].length
+      row.spans.push({ start: from - 1, end: from, kind: 'box' })
+      row.skipped = box[1] === '☐'
+    }
+    if (row.skipped) {
+      row.spans.push({ start: from, end: s.length, kind: 'comment' })
+    } else if (SUBTOTAL.test(s.slice(from))) {
       row.subtotal = true
-      row.spans.push({ start: 0, end: s.length, kind: 'subtotal' })
+      row.spans.push({ start: from, end: s.length, kind: 'subtotal' })
     } else {
-      const a = ASSIGN.exec(s)
-      if (a) {
-        const rhs = tokenize(s, a[0].length, names)
-        if (rhs.tokens.some(isValue)) {
-          const start = a[0].length - a[0].trimStart().length
-          const eq = s.indexOf('=')
-          row.spans.push({ start, end: start + a[1].length, kind: 'name' }, { start: eq, end: eq + 1, kind: 'op' }, ...rhs.spans)
-          tokens = trimTokens(rhs.tokens)
-          names.set(a[1], { line: i })
-        }
+      const colon = s.indexOf(':', from)
+      if (colon >= 0) {
+        row.spans.push({ start: from, end: colon + 1, kind: 'comment' })
+        from = colon + 1
       }
-      if (!row.spans.length) {
-        const r = tokenize(s, 0, names)
-        row.spans = r.spans
+      const at = /^\s*@/.exec(s.slice(from))
+      if (at) {
+        from += at[0].length
+        row.intermediate = true
+        row.spans.push({ start: from - 1, end: from, kind: 'op' })
+      }
+      const a = ASSIGN.exec(s.slice(from))
+      const rhs = a && tokenize(s, from + a[0].length, names)
+      if (a && rhs!.tokens.some(isValue)) {
+        const start = from + a[0].length - a[0].trimStart().length
+        const eq = s.indexOf('=', from)
+        row.spans.push({ start, end: start + a[1].length, kind: 'name' }, { start: eq, end: eq + 1, kind: 'op' }, ...rhs!.spans)
+        tokens = trimTokens(rhs!.tokens)
+        names.set(a[1], { line: i })
+      } else {
+        const r = tokenize(s, from, names)
+        row.spans.push(...r.spans)
         tokens = trimTokens(r.tokens)
       }
     }
@@ -304,6 +398,26 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
     if (!r.value) throw new CalcError('ref')
     return r.value
   }
+  const counts = (j: number) => rows[j].value !== null && !rows[j].excluded && !rows[j].intermediate && !rows[j].subtotal
+  const range = (from: number, to: number) => {
+    if (from < 0 || to >= rows.length) throw new CalcError('ref')
+    const out: Num[] = []
+    for (let j = from; j <= to; j++) {
+      if (state[j] === 1) throw new CalcError('cycle')
+      run(j)
+      if (rows[j].error) throw new CalcError(rows[j].error === 'cycle' ? 'cycle' : 'ref')
+      if (counts(j)) out.push(rows[j].value!)
+    }
+    return out
+  }
+  const ansFor = (i: number) => () => {
+    for (let j = i - 1; j >= 0; j--) {
+      if (state[j] === 1) throw new CalcError('cycle')
+      run(j)
+      if (rows[j].value || rows[j].error) return lookup(j)
+    }
+    throw new CalcError('ref')
+  }
   const run = (i: number) => {
     if (state[i]) return
     state[i] = 1
@@ -314,11 +428,11 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         for (let j = i - 1; j >= 0 && !rows[j].subtotal; j--) {
           if (state[j] === 1) throw new CalcError('cycle')
           run(j)
-          if (rows[j].value && !rows[j].excluded) sum = sum.add(rows[j].value!)
+          if (counts(j)) sum = sum.add(rows[j].value!)
         }
         row.value = sum
       } else if (parsed[i].length) {
-        row.value = evaluate(parsed[i], lookup)
+        row.value = evaluate(parsed[i], { lookup, range, ans: ansFor(i), angle })
       }
     } catch (e) {
       row.error = e instanceof CalcError ? e.code : 'math'
@@ -329,12 +443,15 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
   let total = new D(0), count = 0
   rows.forEach((row, i) => {
     run(i)
-    if (row.value && !row.subtotal && !row.excluded) { total = total.add(row.value); count++ }
+    if (counts(i)) { total = total.add(row.value!); count++ }
   })
   return { rows, total, count }
 }
 
-const MODES = { half: D.ROUND_HALF_UP, down: D.ROUND_DOWN, up: D.ROUND_UP } as const
+const MODES = { half: D.ROUND_HALF_UP, down: D.ROUND_DOWN, up: D.ROUND_UP, even: D.ROUND_HALF_EVEN } as const
+
+/** Value with tax added and with tax taken out. */
+export const withTax = (v: Num, rate: number) => ({ inc: v.mul(new D(rate).div(100).add(1)), exc: v.div(new D(rate).div(100).add(1)) })
 
 export function format(v: Num, f: Format): string {
   if (v.abs().gte('1e21')) return v.toExponential(8).replace(/\.?0+e/, 'e')

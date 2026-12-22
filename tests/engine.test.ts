@@ -20,7 +20,7 @@ test.each([
   ['200 + 10%', '220'], ['200 - 10%', '180'], ['200 * 10%', '20'], ['10%', '0.1'], ['100+50+10%', '165'],
   ['100 / 10Half', '20'], ['2(3+4)', '14'], ['10 mod 3', '1'], ['5 * -3', '-15'],
   ['1,000 + 2,500.5', '3500.5'], ['3x5', '15'], ['٥ × ٣٫٥', '17.5'], ['8 ÷ 2', '4'], ['max(1,200)', '200'],
-  ['lkm_kml(8)', '12.5'], ['sqrt(16)', '4'], ['round(2.345;2)', '2.35'],
+  ['lkm_kml(8)', '12.5'], ['sqrt(16)', '4'], ['round(2.345, 2)', '2.35'],
   ['10 +', '10'], ['5 * (3 + 2', '25'], ['5 + 5 = ', '10'], ['5+5 = 11', '10'],
   ['قهوة 20 + 30 شاي', '50'], ['40 // 50', '40'], ['22/12/2026', ''], ['hello', ''], ['', ''], ['+', ''], ['//', ''],
   ['10 / 0', '!math'], ['10 20', '!syntax'], ['* 5', '!syntax'], ['sqrt(-1)', '!math'], ['9^9^9^9', '!math'], ['$9', '!ref'], ['$1', '!cycle'], ['5 $', '5'],
@@ -49,4 +49,34 @@ test('format', () => {
   expect(format(v('10/3'), { ...F, rounding: 'up' })).toBe('3.334')
   expect(format(v('0-0.00001'), F)).toBe('0')
   expect(format(v('10^30'), F)).toBe('1e+30')
+})
+
+test('grammar screenshot of the reference app', () => {
+  expect(calc('Steak: 3,400.5 * 2\nWine : 12,000.0\nBeer : 450.0 * 3\n\n0.15 ; Tax rate\n\nsum($1, $3)\n@ rdown($7 * $5, 1)').rows)
+    .toEqual(['6801', '12000', '1350', '', '0.15', '', '20151', '3022.6'])
+})
+test.each([
+  ['لحمة 2: 3400 * 2', '6800'], ['10 ; 5 apples', '10'], ['10 ؛ 5', '10'], ['15٪', '0.15'], ['; 5', ''], ['5:', ''],
+  ['5!', '120'], ['2.5!', '!math'], ['nPr(5, 2)', '20'], ['nCr(5,2)', '10'], ['√16 + 1', '5'], ['2√(9)', '6'], ['cbrt(27)', '3'],
+  ['sin(π)', '0'], ['cos(pi)', '-1'], ['2π', '6.283'], ['log(1000)', '3'], ['log2(8)', '3'], ['ln(exp(2))', '2'], ['log(0)', '!math'],
+  ['floor(-2.5)', '-3'], ['ceil(2.1)', '3'], ['rup(2.11, 1)', '2.2'], ['rdown(1234, -2)', '1200'], ['sum(1, 2, 3)', '6'], ['avg(1, 2)', '1.5'],
+])('%s → %s', (a, b) => expect(one(a)).toBe(b))
+test('degrees', () => {
+  const deg = (s: string) => { const x = compute([s], new Set(), [], 'deg').rows[0]; return x.error ?? format(x.value!, F) }
+  expect([deg('sin(30)'), deg('tan(45)'), deg('atan(1)'), deg('tan(90)')]).toEqual(['0.5', '1', '45', 'math'])
+})
+test('@ lines are usable but not counted', () => {
+  expect(calc('@ 89500 ; rate\n25 * $1\nSubtotal')).toEqual({ rows: ['89500', '2237500', '2237500'], total: '2237500' })
+})
+test('checkboxes', () => {
+  expect(calc('☑ milk: 10\n☐ bread: 5\n☑ 3')).toEqual({ rows: ['10', '', '3'], total: '13' })
+})
+test('Ans is the result above', () => {
+  expect(calc('5\nnote\nAns * 2\nAns + 1').rows).toEqual(['5', '', '10', '11'])
+  expect(one('Ans')).toBe('!ref')
+})
+test('a range containing itself is a cycle', () => expect(calc('1\nsum($1, $2)').rows[1]).toBe('!cycle'))
+test('bankers rounding', () => {
+  const v = (s: string) => format(compute([s], new Set(), []).rows[0].value!, { ...F, decimals: 0, rounding: 'even' })
+  expect([v('2.5'), v('3.5')]).toEqual(['2', '4'])
 })

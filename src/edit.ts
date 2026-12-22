@@ -117,3 +117,21 @@ export function subtotal(e: Edit, word: string): Edit {
   const end = lineEnd(e)
   return splice(e, '\n' + word + '\n', end, end)
 }
+
+/** Adds a ticked box to the current line, or flips the one it has. */
+export function checkbox(e: Edit): Edit {
+  const s = lineStart(e), c = e.text[s]
+  if (c === '☑' || c === '☐') return { ...e, text: e.text.slice(0, s) + (c === '☑' ? '☐' : '☑') + e.text.slice(s + 1) }
+  return { text: e.text.slice(0, s) + '☑ ' + e.text.slice(s), start: e.start + 2, end: e.end + 2 }
+}
+
+/** Moves the cursor, or stretches the selection when `select` is set. */
+export function move(e: Edit, to: 'left' | 'right' | 'home' | 'end', select = false): Edit {
+  let c = to === 'home' ? lineStart(e) : to === 'end' ? lineEnd(e)
+    : to === 'left' ? (e.start !== e.end && !select ? e.start : Math.max(0, e.start - 1))
+      : e.start !== e.end && !select ? e.end : Math.min(e.text.length, e.end + 1)
+  if (to === 'left') while (c > 0 && e.text[c] === LRM) c--
+  if (to === 'right') while (e.text[c] === LRM) c++
+  if (!select) return { ...e, start: c, end: c }
+  return to === 'left' || to === 'home' ? { ...e, start: c } : { ...e, end: c }
+}
