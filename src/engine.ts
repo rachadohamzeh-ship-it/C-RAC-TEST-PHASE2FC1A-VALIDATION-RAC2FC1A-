@@ -41,7 +41,7 @@ interface Token {
   /** a number that is just as well an ordinary word */
   shy?: boolean
   /** "نصف": multiplies the value behind it */
-  frac?: boolean
+  frac?: string
   /** a word that only counts with the next value right behind it */
   near?: boolean
   /** "for 2 years"; `value` is null when no number was written */
@@ -71,6 +71,8 @@ const toAngle = (x: Num, a: Angle) => a === 'deg' ? x.mul(HALF_TURN).div(PI) : x
 const single = (f: (x: Num) => Num): Fn => a => one(a, f)
 /** sin(π) should be 0, not 1e-34 */
 const settle = (x: Num) => x.toDecimalPlaces(30)
+/** A third of three is 1, not 0.999…: undoes the cut-off of an endless fraction when a short number is left. */
+const tidy = (x: Num) => { const r = x.toSignificantDigits(30); return r.precision() <= 20 ? r : x }
 const rounder = (mode: Decimal.Rounding): Fn => a => {
   if (a.length !== 1 && a.length !== 2) throw new CalcError('syntax')
   const places = a[1]?.toNumber() ?? 0
@@ -382,7 +384,7 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
       const f = FRACTIONS.get(bare)
       if (f) {
         const of = next && OF.has(next.w) ? next.end : end
-        add({ t: 'num', value: new D(f[0]).div(f[1]), said: true, frac: true }, of, 'num'); continue
+        add({ t: 'num', value: new D(f[0]).div(f[1]), said: true, frac: f.join('/') }, of, 'num'); continue
       }
       const said = numberAt(s, i, names)
       if (said) {
@@ -600,7 +602,7 @@ function evaluate(tokens: Token[], env: Env): Val {
       } else {
         // 200 + 10% = 220
         const amount = r.pct ? left.v.mul(r.v) : r.v
-        left = { v: sign > 0 ? left.v.add(amount) : left.v.sub(amount), days: left.days || r.days }
+        left = { v: tidy(sign > 0 ? left.v.add(amount) : left.v.sub(amount)), days: left.days || r.days }
       }
     }
   }
@@ -611,7 +613,7 @@ function evaluate(tokens: Token[], env: Env): Val {
       if (!op) return left
       const r = implicit(), a = number(left), b = number(r)
       if (op !== '*' && b.isZero()) throw new CalcError('math')
-      left = { v: op === '*' ? a.mul(b) : op === '/' ? a.div(b) : a.mod(b), unit: left.unit ?? r.unit }
+      left = { v: tidy(op === '*' ? a.mul(b) : op === '/' ? a.div(b) : a.mod(b)), unit: left.unit ?? r.unit }
     }
   }
   // "10Half" and "2(3+4)" multiply, and bind tighter than "/"
@@ -620,7 +622,7 @@ function evaluate(tokens: Token[], env: Env): Val {
     for (;;) {
       const n = tokens[p]
       if (!n || n.gap || !((n.t === 'num' && tokens[p - 1].frac) || n.t === 'name' || n.t === 'ref' || n.t === 'fn' || n.t === 'ans' || n.op === '(')) return left
-      left = { v: number(left).mul(number(power())) }
+      left = { v: tidy(number(left).mul(number(power()))) }
     }
   }
   function unary(): Val {
@@ -690,7 +692,7 @@ const SIGNS: Record<string, string> = { '*': '×', of: '×', '/': '÷', '-': '�
 /** A sum said in words, written out: "200 × 24" */
 function readBack(tokens: Token[], s: string): string | null {
   if (!tokens.some(t => t.said) || tokens.length < 2) return null
-  return tokens.map(t => t.op ? SIGNS[t.op] ?? t.op : t.t === 'num' ? t.value!.toSignificantDigits(8).toFixed() + (t.frac ? ' ×' : '') : s.slice(t.start, t.end).trim()).join(' ')
+  return tokens.map(t => t.op ? SIGNS[t.op] ?? t.op : t.frac ? t.frac + ' ×' : t.t === 'num' ? t.value!.toSignificantDigits(8).toFixed() : s.slice(t.start, t.end).trim()).join(' ')
     .replace(/ (?=[%!),])/g, '').replace(/\( /g, '(')
 }
 

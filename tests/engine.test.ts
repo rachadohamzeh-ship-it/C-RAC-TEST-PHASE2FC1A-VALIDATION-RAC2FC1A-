@@ -182,7 +182,7 @@ describe('said in words', () => {
   test('the user\u2019s own sentences', () => {
     each({ 'وصلني نصف المئة': '50', 'دفع لي كل شهر ٢٠٠ دولار على مدى سنتين': '4800', 'دفع لي كل شهر ٢٠٠\u200e دولار على مدى سنتين': '4800' })
     expect(row('دفع لي كل شهر ٢٠٠ دولار على مدى سنتين').read).toBe('200 × 24')
-    expect(row('وصلني نصف المئة').read).toBe('0.5 × 100')
+    expect(row('وصلني نصف المئة').read).toBe('1/2 × 100')
     expect(row('200 + 5').read).toBe(null)
   })
   test('operators', () => each({
@@ -209,4 +209,13 @@ describe('said in words', () => {
     const r = compute(['خمسة = 7', 'خمسة زائد 1', 'نصف = 3', '2 * نصف'], new Set(), C).rows.map(x => String(x.value))
     expect(r).toEqual(['7', '8', '3', '6'])
   })
+})
+
+test('a third of three is exactly one', () => {
+  const v = (s: string) => compute([s], new Set(), []).rows[0].value?.toFixed()
+  for (const s of ['كم ثلث الثلاثة؟', '1/3*3', '1/3 + 1/3 + 1/3', 'floor(1/3*3)', '3(1/3)']) expect(v(s), s).toBe('1')
+  expect(v('1/3')).toBe('0.3333333333333333333333333333333333')
+  expect(v('12345678901234567890123456789012 + 1')).toBe('12345678901234567890123456789013')
+  expect(v('كم نصف 80؟')).toBe('40')
+  expect(v('١٧ بالمئة من ٣٧٠')).toBe('62.9')
 })
