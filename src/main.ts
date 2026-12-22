@@ -1226,6 +1226,15 @@ showWarning()
 ta.focus({ preventScroll: true })
 
 if (import.meta.env.PROD && !import.meta.env.VITE_PREVIEW) {
-  navigator.serviceWorker?.register('./sw.js').catch(() => { /* works online without it */ })
+  const sw = navigator.serviceWorker, updating = !!sw?.controller
+  let used = false, ready = false
+  for (const ev of ['pointerdown', 'keydown', 'input']) window.addEventListener(ev, () => { used = true }, { once: true, capture: true })
+  // A new version shows at once if nothing was touched yet, otherwise when the app is out of sight. Notes are saved at every key.
+  const renew = () => { if (ready && (!used || document.hidden)) { ready = false; location.reload() } }
+  sw?.addEventListener('controllerchange', () => { ready = updating; renew() })
+  sw?.register('./sw.js').then(reg => (reg.update().catch(() => { /* offline */ }), document.addEventListener('visibilitychange', () => {
+    // An installed app can stay open for days
+    if (document.hidden) renew(); else reg.update().catch(() => { /* offline */ })
+  }))).catch(() => { /* works online without it */ })
   navigator.storage?.persist?.().catch(() => { /* optional */ })
 }

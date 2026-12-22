@@ -16,7 +16,8 @@ function offline(): Plugin {
       this.emitFile({
         type: 'asset', fileName: 'sw.js', source: `const CACHE = 'satr-${version}'
 const FILES = ${JSON.stringify(files)}
-self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES)).then(() => self.skipWaiting())))
+// 'reload': the browser may still hold the page of the version before, which asks for files that are gone
+self.addEventListener('install', e => e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES.map(f => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting())))
 self.addEventListener('activate', e => e.waitUntil(caches.keys()
   .then(keys => Promise.all(keys.filter(k => k.startsWith('satr-') && k !== CACHE).map(k => caches.delete(k))))
   .then(() => self.clients.claim())))
