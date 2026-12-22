@@ -35,7 +35,7 @@ const defaultSettings = (): Settings => ({
   angle: 'rad', align: 'right', taxRate: 0, taxDecimals: 0, taxRounding: 'half',
 })
 
-const NOTE = 'satr:note:', SETTINGS = 'satr:settings', EXT = 'satr:extensions', PADS = 'satr:keypads', OPEN = 'satr:open', TEMPLATES = 'satr:templates'
+const NOTE = 'satr:note:', SETTINGS = 'satr:settings', EXT = 'satr:extensions', PADS = 'satr:keypads', OPEN = 'satr:open', KEYBOARD = 'satr:keyboard', TEMPLATES = 'satr:templates'
 export let failed = false
 
 function read(key: string): unknown {
@@ -95,6 +95,7 @@ export function load() {
   settings = cleanSettings(read(SETTINGS))
   extensions = cleanExtensions(read(EXT))
   keypads = cleanKeypads(read(PADS))
+  keyboard = cleanKeyboard(read(KEYBOARD))
   templates = cleanTemplates(read(TEMPLATES))
   try {
     for (const k of Object.keys(localStorage)) if (k.startsWith(NOTE)) {
@@ -115,6 +116,10 @@ export const saveSettings = () => write(SETTINGS, settings)
 export const saveExtensions = () => write(EXT, extensions)
 export const saveKeypads = (list: Keypad[]) => { keypads = list; write(PADS, list) }
 export const saveTemplates = (list: Template[]) => { templates = list; write(TEMPLATES, list) }
+/** Height of the phone's keyboard, as last seen at this screen width. */
+const cleanKeyboard = (x: unknown) => isObj(x) && typeof x.width === 'number' && typeof x.height === 'number' && x.height > 0 ? { width: x.width, height: x.height } : null
+export let keyboard: { width: number; height: number } | null = null
+export const saveKeyboard = (k: { width: number; height: number }) => { keyboard = k; write(KEYBOARD, k) }
 export const lastOpen = () => read(OPEN) as string | null
 export const setOpen = (id: string) => write(OPEN, id)
 export const sorted = () => [...notes.values()].sort((a, b) => b.updated - a.updated)

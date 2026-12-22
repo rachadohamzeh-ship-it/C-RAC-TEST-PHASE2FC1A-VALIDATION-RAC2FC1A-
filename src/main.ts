@@ -45,7 +45,8 @@ const header = h('header')
 app.append(header, warn, scroll, bar, pad)
 // Lies where the phone's keyboard is; seen only after that keyboard was dismissed
 const under = h('button', { id: 'under', hidden: true, onclick: () => setMode('abc') })
-document.body.append(toastEl, under)
+app.append(under)
+document.body.append(toastEl)
 
 const iconBtn = (name: string, label: TKey, onclick: () => void) => h('button', { 'aria-label': t(label), title: t(label), onclick, html: icon(name) })
 
@@ -894,10 +895,9 @@ function setMode(m: typeof mode) {
   // The phone only re-reads inputmode when the field is focused again
   ta.blur()
   ta.inputMode = m === 'abc' ? 'text' : 'none'
-  renderBar(); renderPad()
+  renderBar(); renderPad(); keyboardSwitch()
   if (m !== 'hidden') ta.focus({ preventScroll: true })
   reveal()
-  keyboardRoom()
 }
 function renderBar() {
   const tab = (m: typeof mode, label: string) => h('button', { 'aria-pressed': String(mode === m), onclick: () => setMode(m) }, label)
@@ -906,39 +906,61 @@ function renderBar() {
 }
 
 // ---------- start ----------
-// iOS draws its keyboard over the page: size the app to what is visible
+// ---------- room for the phone's keyboard ----------
+// Our keypad is as tall as the phone's keyboard, so switching between 123 and ABC moves nothing.
+// Inside another app's frame the page is not told about the keyboard at all; there we assume a usual height,
+// until a resize shows that the page is told after all.
 const vv = window.visualViewport
-const fit = () => { if (vv) { document.documentElement.style.setProperty('--vh', vv.height + 'px'); window.scrollTo(0, 0); reveal() } }
-vv?.addEventListener('resize', fit)
-
-// Inside another app's frame the page is not told that the phone's keyboard covers it, and typing would happen
-// behind the keyboard. There we leave room for a usual keyboard, until a resize shows that the page is told after all.
 const FRAMED = (!!import.meta.env.VITE_PREVIEW || window.parent !== window) && matchMedia('(pointer: coarse)').matches
-let told = false, tallest = innerHeight, wide = innerWidth, roomTimer = 0
-/** Waits a moment, so that nothing moves away under a tap that is still going on. */
+const visible = () => Math.round(vv ? vv.height * vv.scale : innerHeight)
+let told = !FRAMED, tallest = visible(), wide = innerWidth
+let switching = false, switchTimer = 0, learnTimer = 0, dialogTimer = 0
+const setVar = (name: string, px: number) => document.documentElement.style.setProperty(name, px + 'px')
+function keyboardHeight() {
+  const k = store.keyboard, h = !told ? screen.height * .454 : k?.width === innerWidth ? k.height : 0
+  return h && Math.round(Math.max(200, Math.min(h, tallest * .6)))
+}
+function layout() {
+  const now = visible(), k = keyboardHeight()
+  // While the keyboard comes or goes, keep the place it has or will have
+  setVar('--vh', mode === 'keys' && switching ? tallest : now)
+  const room = mode !== 'abc' ? 0 : !told ? k : switching ? Math.max(0, k - (tallest - now)) : 0
+  setVar('--room', room)
+  if (k) setVar('--pad', k); else document.documentElement.style.removeProperty('--pad')
+  under.hidden = !room
+  under.textContent = told ? '' : t('showKeyboard')
+}
+function keyboardSwitch() {
+  switching = true
+  clearTimeout(switchTimer)
+  switchTimer = window.setTimeout(() => { switching = false; layout(); reveal() }, 900)
+  layout()
+}
+/** Lifts a dialog with a text field above the keyboard. Waits a moment, so that nothing moves away under a tap still going on. */
 function keyboardRoom() {
-  if (!FRAMED) return
-  clearTimeout(roomTimer)
-  roomTimer = window.setTimeout(() => {
-    const open = [...document.querySelectorAll('dialog[open]')]
-    const typing = open.length ? open.some(d => d.hasAttribute('data-typing')) : mode === 'abc'
-    const room = typing && !told ? Math.round(Math.min(screen.height * .46, innerHeight * .6)) : 0
-    document.documentElement.style.setProperty('--kb', room + 'px')
-    under.hidden = !room || open.length > 0
-    under.textContent = t('showKeyboard')
-    reveal()
-  }, 200)
+  clearTimeout(dialogTimer)
+  dialogTimer = window.setTimeout(() => setVar('--kb', !told && document.querySelector('dialog[open][data-typing]') ? keyboardHeight() : 0), 200)
 }
 document.addEventListener('focusin', e => {
   const x = e.target as Element, d = x.closest('dialog')
   if (d && x.matches('textarea,input:not([type=checkbox],[type=file])')) { d.setAttribute('data-typing', ''); keyboardRoom() }
 })
-window.addEventListener('resize', () => {
-  if (innerWidth !== wide) { wide = innerWidth; tallest = innerHeight }
-  tallest = Math.max(tallest, innerHeight)
-  if (tallest - innerHeight > 120) told = true
+function resized() {
+  if (innerWidth !== wide) { wide = innerWidth; tallest = 0 }
+  tallest = Math.max(tallest, visible())
+  if (tallest - visible() > 120) told = true
+  clearTimeout(learnTimer)
+  learnTimer = window.setTimeout(() => {
+    const height = tallest - visible()
+    if (mode === 'abc' && height > 120 && !document.querySelector('dialog[open]')) { store.saveKeyboard({ width: innerWidth, height }); layout() }
+  }, 300)
+  layout()
   keyboardRoom()
-})
+  window.scrollTo(0, 0)
+  reveal()
+}
+vv?.addEventListener('resize', resized)
+window.addEventListener('resize', resized)
 window.addEventListener('resize', () => render())
 
 window.addEventListener('storage', e => {
@@ -948,6 +970,7 @@ window.addEventListener('storage', e => {
   if (n && (n.text !== note.text || n.name !== note.name || String(n.excluded) !== String(note.excluded))) openNote(n, Math.min(ta.selectionStart, n.text.length))
 })
 
+layout()
 applySettings()
 const last = store.lastOpen()
 let first = (last && store.notes.get(last)) || store.sorted()[0]
