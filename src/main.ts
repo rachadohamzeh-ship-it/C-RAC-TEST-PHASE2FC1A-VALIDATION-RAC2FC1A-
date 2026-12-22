@@ -331,7 +331,7 @@ function showTotal() {
   const d = dialog([
     head(t('total')), h('div', { class: 'big' }, format(result.total, store.settings)),
     setLine('average', format(avg, store.settings)), setLine('count', String(result.count)), ...taxLines(result.total),
-    h('div', { class: 'btns' }, btn(t('copy'), () => { d.close(); copy(format(result.total, { ...store.settings, group: false })) }, 'main')),
+    h('div', { class: 'btns' }, btn(t('copy'), () => { d.close(); copy(format(result.total, { ...store.settings, group: false })) }, 'main'), btn(t('shareNote'), () => { d.close(); openShare(note) })),
   ])
 }
 
@@ -441,7 +441,7 @@ function noteOptions(n: Note, refresh: () => void) {
     btn(t('rename'), () => { d.close(); renameNote(n, refresh) }),
     btn(t('duplicate'), () => { d.close(); store.saveNote({ ...n, id: store.newId(), updated: Date.now() }); refresh() }),
     btn(t('moveTo'), () => { d.close(); moveNote(n, refresh) }),
-    btn(t('copy'), () => { d.close(); copy(asText(n)) }),
+    btn(t('share'), () => { d.close(); openShare(n) }),
     btn(t('saveAsTemplate'), () => { d.close(); editTemplate(null, () => {}, n) }),
     btn(t(boxed ? 'uncheckAll' : 'checkAll'), () => { d.close(); openNote(n); commit(n.text.split('\n').map(l => boxed ? l.replace(/^\s*[☐☑] ?/, '') : l.trim() ? '☑ ' + l : l).join('\n'), 0); refresh() }),
     btn(t('delete'), () => { d.close(); ask(t('confirmDelete', titleOf(n)), t('delete'), () => {
@@ -502,11 +502,49 @@ function editTemplate(x: Template | null, after: () => void, from?: Note) {
     })
 }
 
-/** The note with its results, for pasting into a message. */
+// ---------- share and print ----------
+/** Has a result that the total leaves out. Without a mark the reader's own sum wouldn't match the total. */
+const leftOut = (r: Row) => !!r.value && !r.kind && !r.subtotal && (r.excluded || r.intermediate)
+const trimmed = (n: Note) => n.text.trimEnd().split('\n')
+
+/** The note with its results, for a message. */
 function asText(n: Note) {
-  const lines = n.text.split('\n'), r = compute(n)
-  return lines.map((l, i) => ed.stripMarks(l) + (r.rows[i].value ? ' = ' + showValue(r.rows[i]) : '')).join('\n').trimEnd()
-    + `\n${t('total')}: ${format(r.total, store.settings)}`
+  const r = compute(n), lines = trimmed(n)
+  return [...(n.name ? [n.name, ''] : []),
+    ...lines.map((l, i) => ed.stripMarks(l).trimEnd() + (r.rows[i].value ? ' = ' + showValue(r.rows[i]) + (leftOut(r.rows[i]) ? ' *' : '') : '')),
+    '', `${t('total')}: ${format(r.total, store.settings)}`, ...(r.rows.some(leftOut) ? ['* ' + t('leftOut')] : [])].join('\n')
+}
+function openShare(n: Note) {
+  const text = asText(n)
+  // The preview's frame refuses the phone's share sheet and printing, so they are only offered where they work
+  const native = !import.meta.env.VITE_PREVIEW && typeof navigator.share === 'function'
+  const share = async () => {
+    try { await navigator.share({ title: titleOf(n), text }); d.close() } catch (e) { if ((e as Error).name !== 'AbortError') toast(t('shareFail')) }
+  }
+  const d = dialog([head(t('share')), h('div', { class: 'preview', dir: 'auto', tabindex: '0' }, text),
+    h('div', { class: 'btns' },
+      native && btn(t('shareVia'), share, 'main'),
+      h('a', { class: native ? 'btn' : 'btn main', href: 'https://wa.me/?text=' + encodeURIComponent(text), target: '_blank', rel: 'noopener' }, t('whatsapp')),
+      btn(t('copy'), () => { d.close(); copy(text) }),
+      !import.meta.env.VITE_PREVIEW && btn(t('print'), () => { d.close(); printNote(n) }))])
+}
+function printNote(n: Note) {
+  const r = compute(n), was = document.title
+  const sheet = h('div', { id: 'print' }, h('h1', { dir: 'auto' }, titleOf(n)), h('p', {}, new Date().toLocaleDateString(store.settings.lang === 'ar' ? 'ar-u-nu-latn' : 'en', { dateStyle: 'long' })),
+    h('table', { dir: 'ltr' }, h('tbody', {}, ...trimmed(n).map((l, i) => {
+      const x = r.rows[i]
+      return h('tr', { class: x.subtotal ? 'sub' : x.skipped ? 'skip' : '' }, h('td', {}, String(i + 1)), h('td', {}, l), h('td', { dir: 'auto' }, x.error ? '؟' : showValue(x) + (leftOut(x) ? ' *' : '')))
+    }), h('tr', { class: 'sum' }, h('td'), h('td', {}, t('total')), h('td', {}, format(r.total, store.settings))))),
+    r.rows.some(leftOut) ? h('p', {}, '* ' + t('leftOut')) : null)
+  document.querySelector('#print')?.remove()
+  document.body.append(sheet)
+  // The title is the suggested name of the PDF
+  document.title = titleOf(n)
+  let opened = false
+  addEventListener('beforeprint', () => { opened = true }, { once: true })
+  addEventListener('afterprint', () => { sheet.remove(); document.title = was }, { once: true })
+  window.print()
+  setTimeout(() => { if (!opened) { sheet.remove(); document.title = was; toast(t('printFail')) } }, 1500)
 }
 
 // ---------- settings ----------

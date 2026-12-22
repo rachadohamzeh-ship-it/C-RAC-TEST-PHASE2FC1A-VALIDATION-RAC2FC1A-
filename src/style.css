@@ -130,3 +130,17 @@ dialog.full .in{height:100%;display:flex;flex-direction:column;padding-top:calc(
 .folders li>button:first-child:has(>i){display:flex;align-items:center;gap:10px}.folders li>button:first-child>i{display:grid;flex:none}.folders li>button:first-child>i+span{flex:1;min-width:0}
 .where{display:flex!important;align-items:center;gap:4px}.where i{display:grid}.where svg{width:16px;height:16px}
 .head.ask{position:relative;justify-content:center;min-height:44px;margin-bottom:0}.head.ask .q{position:absolute;inset-inline-end:0;width:44px;height:44px;font-size:20px;font-weight:700;color:var(--soft)}
+
+.preview{white-space:pre-wrap;overflow-wrap:anywhere;unicode-bidi:plaintext;text-align:left;max-height:38vh;overflow-y:auto;padding:12px;border-radius:8px;background:var(--gutter)}
+[dir=rtl] .preview{text-align:right}
+a.btn{color:inherit;display:grid;place-items:center;text-decoration:none}
+#print{display:none}
+@page{margin:15mm}
+@media print{
+:root,:root[data-theme]{color-scheme:light}html,body{height:auto;overflow:visible;background:#fff;color:#000}
+body:has(#print)>:not(#print){display:none!important}#print{display:block;font-size:12pt}
+#print h1{font-size:18pt;margin:0}#print p{margin:4pt 0 12pt;color:#555}
+#print table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}#print tr{break-inside:avoid}#print td{padding:4pt 6pt;border-bottom:.5pt solid #ccc;vertical-align:top;text-align:left;white-space:pre-wrap;overflow-wrap:anywhere}
+#print td:first-child{width:1%;color:#777;font-size:9pt;white-space:nowrap}#print td:last-child{text-align:right;font-weight:600;width:34%}
+#print .skip td{color:#888}#print .sub td{border-top:1pt solid #000}#print .sum td{border-top:1.5pt solid #000;border-bottom:0;font-size:14pt;font-weight:700}
+}
