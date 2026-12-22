@@ -67,3 +67,9 @@ export const INTO = list('إلى to into in')
 export const BASES = table([16, 'hex hexadecimal ستعشري'], [2, 'bin binary ثنائي'], [10, 'dec decimal عشري'])
 /** Letters that stand for the number to be found: 5x + 3 = 18 */
 export const UNKNOWN = /(?<![\p{L}\p{M}_])[xyzسص](?![\p{L}\p{M}\p{Nd}_]|\s*[\d.$])/iu
+
+/** "كيلو الخس ب2000، نصف كيلو بقديش؟": what is asked, and what things are sold by, with how much of the smallest one it holds. */
+export const HOW_MUCH = list('بقديش قديش بقداش قداش بكم كم بكام كام بأديش أديش')
+export const MEASURES = table<[string, number]>([['g', 1], 'غرام غراما غرامات جرام جراما جرامات غ g'], [['g', 1e3], 'كيلو كيلوغرام كيلوجرام كغ كغم kg'], [['g', 1e6], 'طن أطنان'],
+  [['ml', 1], 'مل ملل ml'], [['ml', 1e3], 'لتر ليتر لترات ليترات'], [['cm', 1], 'سم سنتيمتر'], [['cm', 100], 'متر أمتار مترا'],
+  [['one', 1], 'حبة حبات واحدة واحد قطعة قطع'], [['one', 12], 'دزينة دزينات'], ...['علبة علب', 'كيس أكياس', 'ربطة ربطات', 'قنينة قناني', 'صندوق صناديق', 'كرتونة كراتين', 'باكيت باكيتات', 'كيلومتر كيلومترات'].map((w): [[string, number], string] => [[w, 1], w]))

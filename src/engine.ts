@@ -1,7 +1,7 @@
 // Calculation engine: turns the lines of a note into results. No DOM access.
 import Decimal from 'decimal.js'
 import type { Rates } from './rates'
-import { BASES, CENTS, CLOCK, CLOCK_PAIRS, CLOCK_SHORT, CURRENCIES, CURRENCY_PAIRS, DURING, EVERY, FRACTIONS, HALF_DAY, INTO, NUMBERS, OF, ON, OPERATORS, PAIRS, PER, PERCENT, PERIODS, plain, SCALES, SHORT_SCALES, SHY, SPAN, TILL, TODAY, UNITS, UNKNOWN, type Unit } from './words'
+import { BASES, CENTS, CLOCK, CLOCK_PAIRS, CLOCK_SHORT, CURRENCIES, CURRENCY_PAIRS, DURING, EVERY, FRACTIONS, HALF_DAY, HOW_MUCH, INTO, MEASURES, NUMBERS, OF, ON, OPERATORS, PAIRS, PER, PERCENT, PERIODS, plain, SCALES, SHORT_SCALES, SHY, SPAN, TILL, TODAY, UNITS, UNKNOWN, type Unit } from './words'
 
 const D = Decimal.clone({ precision: 34, maxE: 5000, minE: -5000 })
 export type Num = Decimal
@@ -577,6 +577,8 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
       if (Object.hasOwn(FUNCTIONS, fn) && /^\s*\(/.test(s.slice(end))) {
         add({ t: 'fn', fn }, end, 'fn'); continue
       }
+      // "قهوة ب5"
+      if (/^ب\u0640*\d/.test(s.slice(i))) { text(i + /^ب\u0640*/.exec(s.slice(i))![0].length); continue }
       const op = bare === ON ? '/' : OPERATORS.get(bare)
       if (op) { add({ t: 'op', op, said: true, near: bare === ON }, end, 'op'); continue }
       const f = FRACTIONS.get(bare)
@@ -637,6 +639,69 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
     return false
   })
   return settleWords(settleSaid(done, spans, every), spans)
+}
+
+const NO_NAMES = new Names()
+/**
+ * "كيلو الخس ب2000، نصف كيلو بقديش؟" is 2000 × 0.5. Needs the question word, one price and two amounts of the same thing;
+ * anything else is read as an ordinary line.
+ */
+function priceQuestion(s: string, from: number): { tokens: Token[]; spans: Span[] } | null {
+  interface Amount { n: Num; of: string; size: number; at: number }
+  const amounts: Amount[] = [], spans: Span[] = []
+  let price: { v: Num; at: number } | null = null, asked = false, i = from
+  const value = (at: number, cost = false): { v: Num; end: number } | null => {
+    const m = exec(NUM_GROUPED, s, at) ?? exec(NUM, s, at), scale = m && scaleAt(s, at + m[0].length, NO_NAMES)
+    let v: Num, end: number
+    if (m) { v = number(m[0]).mul(scale?.by ?? 1); end = scale?.end ?? at + m[0].length } else {
+      const word = wordAt(s, at, NO_NAMES), f = word && FRACTIONS.get(word.w), said = f ? null : numberAt(s, at, NO_NAMES)
+      if (f) { v = new D(f[0]).div(f[1]); end = word!.end } else if (said) { v = new D(said.value); end = said.end } else return null
+    }
+    const half = andFraction(s, end, NO_NAMES)
+    // "ب 6 ونصف كيلو بقديش": the half is of the kilo, not of the price
+    const more = cost && half && MEASURES.has(wordAt(s, skip(s, half.end), NO_NAMES)?.w ?? '') ? null : half
+    return more ? { v: v.add(more.by), end: more.end } : { v, end }
+  }
+  const bare = (w: string) => w.startsWith('ال') ? w.slice(2) : w
+  while (i < s.length) {
+    const word = wordAt(s, i, NO_NAMES), start = i
+    if (word && HOW_MUCH.has(word.w)) { asked = true; i = word.end; continue }
+    const by = exec(/(?:بسعر\s+|ب\u0640*\s*(?=\d)|ب(?=[\p{L}]))/uy, s, i), cost = by && value(i + by[0].length, true)
+    if (cost) {
+      if (price) return null
+      price = { v: cost.v, at: start }
+      spans.push({ start: i + by![0].length, end: cost.end, kind: 'num' })
+      i = cost.end
+      const cur = currencyAt(s, skip(s, i), NO_NAMES)
+      if (cur) i = cur.end
+      continue
+    }
+    if (s[i] === 'و' && value(skip(s, i + 1))) { i++; continue }
+    const n = value(i)
+    if (n) {
+      spans.push({ start: i, end: n.end, kind: 'num' })
+      const what = wordAt(s, skip(s, n.end), NO_NAMES), known = what && MEASURES.get(bare(what.w))
+      if (!what || HOW_MUCH.has(what.w)) return null
+      const half = andFraction(s, what.end, NO_NAMES)
+      amounts.push({ n: n.v.add(half?.by ?? 0), of: known?.[0] ?? bare(what.w), size: known?.[1] ?? 1, at: start })
+      i = half?.end ?? what.end
+      continue
+    }
+    const known = word && MEASURES.get(bare(word.w))
+    if (known) {
+      const half = andFraction(s, word.end, NO_NAMES)
+      amounts.push({ n: new D(1).add(half?.by ?? 0), of: known[0], size: known[1], at: start })
+      i = half?.end ?? word.end
+    } else if (word) i = word.end
+    else if (/[\s,.؟?!]/.test(s[i])) i++
+    else return null
+  }
+  if (!asked || !price || amounts.length !== 2 || amounts[0].of !== amounts[1].of) return null
+  // the price belongs to the amount right before it
+  const sold = amounts.filter(a => a.at < price.at).at(-1), wanted = amounts.find(a => a !== sold)
+  if (!sold || sold.n.isZero()) return null
+  const op = (op: string): Token => ({ t: 'op', op, start: from, end: from, gap: false, said: true }), num = (value: Num): Token => ({ t: 'num', value, start: from, end: from, gap: false, said: true })
+  return { tokens: [num(price.v), ...(sold.n.eq(1) ? [] : [op('/'), num(sold.n)]), op('*'), num(wanted!.n.mul(wanted!.size).div(sold.size))], spans }
 }
 
 /** Decides which of the words in a line are part of the sum; the others become text. */
@@ -1153,7 +1218,8 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
           return row
         }
       }
-      const a = ASSIGN.exec(s.slice(from))
+      const question = priceQuestion(s, from)
+      const a = question ? null : ASSIGN.exec(s.slice(from))
       const rhs = a && tokenize(s, from + a[0].length, names, own, now)
       if (a && rhs!.tokens.some(isValue)) {
         const start = from + a[0].length - a[0].trimStart().length
@@ -1162,7 +1228,7 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         tokens = trimTokens(rhs!.tokens)
         names.set(a[1], { line: i })
       } else {
-        const r = tokenize(s, from, names, own, now)
+        const r = question ?? tokenize(s, from, names, own, now)
         row.spans.push(...r.spans)
         tokens = trimTokens(r.tokens)
       }
