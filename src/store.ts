@@ -15,6 +15,8 @@ export interface Settings extends Format {
   vibrate: boolean
   /** small number pad for function values and line numbers */
   popup: boolean
+  /** hides the phone's own bars */
+  full: boolean
   angle: Angle
   align: 'left' | 'right'
   taxRate: number
@@ -35,7 +37,7 @@ const defaultExtensions = (): Extensions => ({
 })
 const defaultSettings = (): Settings => ({
   decimals: 3, rounding: 'half', fixed: false, group: true,
-  lang: /^en/i.test(navigator.language) ? 'en' : 'ar', theme: 'auto', size: 'medium', vibrate: true, popup: true,
+  lang: /^en/i.test(navigator.language) ? 'en' : 'ar', theme: 'auto', size: 'medium', vibrate: true, popup: true, full: false,
   angle: 'rad', align: 'right', taxRate: 0, taxDecimals: 0, taxRounding: 'half',
 })
 
@@ -70,7 +72,7 @@ function cleanSettings(x: unknown): Settings {
     rounding: pick(x.rounding, ROUNDINGS, d.rounding),
     fixed: bool(x.fixed, d.fixed), group: bool(x.group, d.group),
     lang: pick(x.lang, ['ar', 'en'] as const, d.lang), theme: pick(x.theme, ['auto', 'light', 'dark'] as const, d.theme),
-    size: pick(x.size, ['small', 'medium', 'large'] as const, d.size), vibrate: bool(x.vibrate, d.vibrate), popup: bool(x.popup, d.popup),
+    size: pick(x.size, ['small', 'medium', 'large'] as const, d.size), vibrate: bool(x.vibrate, d.vibrate), popup: bool(x.popup, d.popup), full: bool(x.full, d.full),
     angle: pick(x.angle, ['rad', 'deg'] as const, d.angle), align: pick(x.align, ['left', 'right'] as const, d.align),
     taxRate: typeof x.taxRate === 'number' && x.taxRate >= 0 && x.taxRate <= 1000 ? x.taxRate : d.taxRate,
     taxDecimals: pick(x.taxDecimals, [0, 1, 2, 3, 4], d.taxDecimals), taxRounding: pick(x.taxRounding, ROUNDINGS, d.taxRounding),

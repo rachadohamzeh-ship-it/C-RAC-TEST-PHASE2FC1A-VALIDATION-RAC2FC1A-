@@ -571,8 +571,8 @@ function openSettings() {
       Object.assign(s, { [k]: k === 'decimals' || k === 'taxDecimals' ? Number(v) : v })
       change(k === 'lang')
     } }, ...options.map(([v, l]) => h('option', { value: v, selected: String(s[k]) === v }, l))))
-  const check = (k: 'fixed' | 'group' | 'vibrate' | 'popup', label: TKey) =>
-    h('label', { class: 'set' }, t(label), h('input', { type: 'checkbox', id: 's-' + k, checked: s[k], onchange: (e: Event) => { s[k] = (e.target as HTMLInputElement).checked; change() } }))
+  const check = (k: 'fixed' | 'group' | 'vibrate' | 'popup' | 'full', label: TKey) =>
+    h('label', { class: 'set' }, t(label), h('input', { type: 'checkbox', id: 's-' + k, checked: s[k], onchange: (e: Event) => { s[k] = (e.target as HTMLInputElement).checked; change(); if (k === 'full') fullScreen() } }))
   const file = h('input', { type: 'file', accept: '.json,application/json,text/plain', hidden: true, onchange: async () => {
     const f = file.files?.[0]
     file.value = ''
@@ -611,7 +611,7 @@ function openSettings() {
     select('lang', 'language', [['ar', 'العربية'], ['en', 'English']]),
     select('theme', 'theme', [['auto', t('auto')], ['light', t('light')], ['dark', t('dark')]]),
     select('size', 'fontSize', [['small', t('small')], ['medium', t('medium')], ['large', t('large')]]),
-    check('vibrate', 'vibrate'), check('popup', 'popup'),
+    check('vibrate', 'vibrate'), check('popup', 'popup'), ...(document.fullscreenEnabled ? [check('full', 'full')] : []),
     h('h3', {}, t('backup')), h('p', {}, t('backupHint')),
     h('div', { class: 'btns', style: 'margin-top:0' },
       !import.meta.env.VITE_PREVIEW && btn(t('download'), download, 'main'),
@@ -1144,6 +1144,16 @@ function renderBar() {
 // Our keypad is as tall as the phone's keyboard, so switching between 123 and ABC moves nothing.
 // Inside another app's frame the page is not told about the keyboard at all; there we assume a usual height,
 // until a resize shows that the page is told after all.
+// A page may only go full screen at a tap, and leaves it whenever the phone switches apps, so every tap checks.
+// Not while a dialog is open: the page would cover it.
+function fullScreen() {
+  if (!store.settings.full) { if (document.fullscreenElement) document.exitFullscreen().catch(() => { /* already left */ }); return }
+  if (document.fullscreenElement || !document.fullscreenEnabled || document.querySelector('dialog[open]')) return
+  document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => { /* refused; the next tap tries again */ })
+}
+window.addEventListener('click', () => { if (store.settings.full) fullScreen() })
+document.addEventListener('fullscreenchange', () => { if (visible() > screen.height * .7) tallest = visible(); resized() })
+
 const vv = window.visualViewport
 const FRAMED = (!!import.meta.env.VITE_PREVIEW || window.parent !== window) && matchMedia('(pointer: coarse)').matches
 const visible = () => Math.round(vv ? vv.height * vv.scale : innerHeight)

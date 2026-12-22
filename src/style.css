@@ -11,8 +11,8 @@ button,input,select,textarea{font:inherit;color:inherit}
 button{background:none;border:0;padding:0;cursor:pointer;touch-action:manipulation}
 :focus-visible{outline:3px solid var(--ref);outline-offset:-3px}
 svg{width:24px;height:24px;display:block}
-#app{height:var(--vh,100%);max-width:760px;margin:auto;display:flex;flex-direction:column;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
-header{display:flex;align-items:center;background:#ffd400;color:#111;flex:none;height:56px}
+#app{height:var(--vh,100%);max-width:760px;margin:auto;display:flex;flex-direction:column;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+header{display:flex;align-items:center;background:#ffd400;color:#111;flex:none;height:calc(56px + env(safe-area-inset-top));padding-top:env(safe-area-inset-top)}
 header button{width:48px;height:48px;display:grid;place-items:center;flex:none}
 header .title{flex:1;width:auto;display:block;text-align:start;font-weight:700;font-size:19px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .warn{background:var(--bad);color:var(--bg);padding:6px 16px;font-size:14px;flex:none}
