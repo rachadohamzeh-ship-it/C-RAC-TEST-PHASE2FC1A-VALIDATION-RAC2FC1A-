@@ -43,7 +43,9 @@ const pad = h('div', { id: 'pad' })
 const toastEl = h('div', { id: 'toast', role: 'status', popover: 'manual' })
 const header = h('header')
 app.append(header, warn, scroll, bar, pad)
-document.body.append(toastEl)
+// Lies where the phone's keyboard is; seen only after that keyboard was dismissed
+const under = h('button', { id: 'under', hidden: true, onclick: () => setMode('abc') })
+document.body.append(toastEl, under)
 
 const iconBtn = (name: string, label: TKey, onclick: () => void) => h('button', { 'aria-label': t(label), title: t(label), onclick, html: icon(name) })
 
@@ -272,9 +274,10 @@ function dialog(kids: Node[], cls = ''): HTMLDialogElement {
   d.addEventListener('pointerdown', () => { touched = true }, true)
   d.addEventListener('click', e => { if (e.detail && !touched) { e.preventDefault(); e.stopPropagation() } }, true)
   d.addEventListener('click', e => { if (e.target === d) d.close() })
-  d.addEventListener('close', () => d.remove())
+  d.addEventListener('close', () => { d.remove(); keyboardRoom() })
   document.body.append(d)
   d.showModal()
+  keyboardRoom()
   return d
 }
 const btn = (label: string, onclick: () => void, cls = '') => h('button', { class: 'btn ' + cls, type: 'button', onclick }, label)
@@ -894,6 +897,7 @@ function setMode(m: typeof mode) {
   renderBar(); renderPad()
   if (m !== 'hidden') ta.focus({ preventScroll: true })
   reveal()
+  keyboardRoom()
 }
 function renderBar() {
   const tab = (m: typeof mode, label: string) => h('button', { 'aria-pressed': String(mode === m), onclick: () => setMode(m) }, label)
@@ -906,6 +910,35 @@ function renderBar() {
 const vv = window.visualViewport
 const fit = () => { if (vv) { document.documentElement.style.setProperty('--vh', vv.height + 'px'); window.scrollTo(0, 0); reveal() } }
 vv?.addEventListener('resize', fit)
+
+// Inside another app's frame the page is not told that the phone's keyboard covers it, and typing would happen
+// behind the keyboard. There we leave room for a usual keyboard, until a resize shows that the page is told after all.
+const FRAMED = (!!import.meta.env.VITE_PREVIEW || window.parent !== window) && matchMedia('(pointer: coarse)').matches
+let told = false, tallest = innerHeight, wide = innerWidth, roomTimer = 0
+/** Waits a moment, so that nothing moves away under a tap that is still going on. */
+function keyboardRoom() {
+  if (!FRAMED) return
+  clearTimeout(roomTimer)
+  roomTimer = window.setTimeout(() => {
+    const open = [...document.querySelectorAll('dialog[open]')]
+    const typing = open.length ? open.some(d => d.hasAttribute('data-typing')) : mode === 'abc'
+    const room = typing && !told ? Math.round(Math.min(screen.height * .46, innerHeight * .6)) : 0
+    document.documentElement.style.setProperty('--kb', room + 'px')
+    under.hidden = !room || open.length > 0
+    under.textContent = t('showKeyboard')
+    reveal()
+  }, 200)
+}
+document.addEventListener('focusin', e => {
+  const x = e.target as Element, d = x.closest('dialog')
+  if (d && x.matches('textarea,input:not([type=checkbox],[type=file])')) { d.setAttribute('data-typing', ''); keyboardRoom() }
+})
+window.addEventListener('resize', () => {
+  if (innerWidth !== wide) { wide = innerWidth; tallest = innerHeight }
+  tallest = Math.max(tallest, innerHeight)
+  if (tallest - innerHeight > 120) told = true
+  keyboardRoom()
+})
 window.addEventListener('resize', () => render())
 
 window.addEventListener('storage', e => {
