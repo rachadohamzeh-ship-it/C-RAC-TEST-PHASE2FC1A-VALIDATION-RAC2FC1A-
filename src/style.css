@@ -125,3 +125,8 @@ dialog.full .in{height:100%;display:flex;flex-direction:column;padding-top:calc(
 .own{display:flex;gap:8px}.own input{flex:1;min-height:46px;padding:0 12px;border:1px solid var(--soft);border-radius:8px;background:var(--bg)}.own .btn{flex:none}
 
 .example{min-height:1.6em;font-weight:600}
+
+.head .up{margin-inline-start:-12px}[dir=rtl] .head .up{transform:scaleX(-1)}.head .up+h2{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.folders li>button:first-child:has(>i){display:flex;align-items:center;gap:10px}.folders li>button:first-child>i{display:grid;flex:none}.folders li>button:first-child>i+span{flex:1;min-width:0}
+.where{display:flex!important;align-items:center;gap:4px}.where i{display:grid}.where svg{width:16px;height:16px}
+.head.ask{position:relative;justify-content:center;min-height:44px;margin-bottom:0}.head.ask .q{position:absolute;inset-inline-end:0;width:44px;height:44px;font-size:20px;font-weight:700;color:var(--soft)}

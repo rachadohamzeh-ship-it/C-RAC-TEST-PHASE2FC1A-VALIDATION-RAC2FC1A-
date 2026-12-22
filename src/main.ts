@@ -1,12 +1,13 @@
 import './style.css'
 import { checkFunction, compute as computeLines, format, FUNCTION_NAMES, isReserved, normalize, withTax, type Num, type Result } from './engine'
 import * as ed from './edit'
+import { helpFor } from './help'
 import { icon } from './icons'
 import { translator, type Key as TKey } from './i18n'
 import { COMMANDS, READY, readyKeypads, TEXT_CHOICES, type Code, type Command, type KeyDef, type Keypad, type ReadyId } from './keypads'
 import { convert, formula, GROUPS, UNITS, type Group } from './units'
 import * as store from './store'
-import type { Extension, Note, OwnFunction, Template } from './store'
+import type { Extension, Folder, Note, OwnFunction, Template } from './store'
 
 type Attrs = Record<string, unknown>
 /** Small DOM builder: strings become text, never markup; `html` is only for our own icons. */
@@ -61,7 +62,7 @@ function applySettings() {
   root.style.setProperty('--align', s.align)
   document.title = t('app')
   ta.setAttribute('aria-label', t('editor'))
-  header.replaceChildren(iconBtn('menu', 'menu', openMenu), title, iconBtn('plus', 'newNote', () => { openNote(createNote()); ta.focus() }), iconBtn('gear', 'settings', openSettings))
+  header.replaceChildren(iconBtn('menu', 'menu', openMenu), title, iconBtn('plus', 'newNote', () => { openNote(createNote('', '', store.folderOf(note)?.id)); ta.focus() }), iconBtn('gear', 'settings', openSettings))
   renderBar()
   renderPad()
   if (note) render()
@@ -83,8 +84,8 @@ const firstLine = (n: Note) => {
 }
 const titleOf = (n: Note) => n.name || firstLine(n) || t('untitled')
 
-function createNote(text = '', name = ''): Note {
-  return { id: store.newId(), name, text, excluded: [], updated: Date.now() }
+function createNote(text = '', name = '', folder = ''): Note {
+  return { id: store.newId(), name, text, excluded: [], updated: Date.now(), folder }
 }
 function openNote(n: Note, caret = n.text.length) {
   note = n
@@ -352,29 +353,71 @@ function renameNote(n: Note, after?: () => void) {
   })
 }
 
+function editFolder(x: Folder | null, after: (f: Folder) => void) {
+  form(t(x ? 'rename' : 'newFolder'), [{ label: t('name'), value: x?.name ?? '' }], ([raw]) => {
+    const name = raw.trim().replace(/\s+/g, ' ')
+    if (!name) return t('needName')
+    if (store.folders.some(f => f.id !== x?.id && f.name.toLowerCase() === name.toLowerCase())) return t('dupName')
+    const made = { id: x?.id ?? store.newId(), name }
+    store.saveFolders(x ? store.folders.map(f => f.id === x.id ? made : f) : [...store.folders, made])
+    showWarning()
+    after(made)
+  })
+}
+function folderOptions(f: Folder, refresh: () => void) {
+  const d = dialog([head(f.name), h('div', { class: 'btns' },
+    btn(t('rename'), () => { d.close(); editFolder(f, refresh) }),
+    btn(t('delete'), () => { d.close(); ask(t('confirmDeleteFolder', f.name), t('delete'), () => { store.removeFolder(f.id); showWarning(); refresh() }) }, 'bad'))])
+}
+function moveNote(n: Note, after: () => void) {
+  const now = store.folderOf(n)?.id ?? ''
+  const move = (folder: string) => { d.close(); n.folder = folder; store.saveNote(n); showWarning(); after() }
+  const row = (id: string, name: string, pic?: string) => h('li', { class: id === now ? 'now' : '' }, h('button', { 'aria-current': id === now && 'true', onclick: () => move(id) }, pic ? h('i', { html: icon(pic) }) : null, h('span', { dir: 'auto' }, name)))
+  const d = dialog([head(t('moveTo')), h('ul', { class: 'list folders' }, row('', t('noFolder')), ...store.folders.map(f => row(f.id, f.name, 'folder'))),
+    h('div', { class: 'btns' }, btn(t('newFolder'), () => editFolder(null, f => move(f.id)), store.folders.length ? '' : 'main'))])
+}
+const count = (f: Folder) => [...store.notes.values()].filter(n => n.folder === f.id).length
+
+/** The list of notes, starting in the folder of the open note. */
 function openMenu() {
-  const list = h('ul', { class: 'list' })
+  let inside = store.folderOf(note)?.id ?? ''
+  const list = h('ul', { class: 'list folders' }), top = h('div')
   const search = h('input', { class: 'search', id: 'search', type: 'search', placeholder: t('search'), 'aria-label': t('search'), oninput: () => fill() })
+  const add = btn(t('newFolder'), () => editFolder(null, f => enter(f.id)))
+  const enter = (id: string) => { inside = id; search.value = ''; fill(); d.querySelector('.in')!.scrollTop = 0 }
   const fill = () => {
     const q = ed.stripMarks(search.value).trim().toLowerCase()
+    const here = store.folders.find(f => f.id === inside)
+    if (!here) inside = ''
+    add.style.display = here ? 'none' : ''
+    top.replaceChildren(here
+      ? h('div', { class: 'head' }, h('button', { 'aria-label': t('allNotes'), title: t('allNotes'), class: 'up', html: icon('left'), onclick: () => enter('') }), h('h2', { dir: 'auto' }, here.name),
+        h('button', { 'aria-label': t('edit') + ': ' + here.name, html: icon('more'), onclick: () => folderOptions(here, fill) }), h('button', { 'aria-label': t('done'), html: icon('close'), onclick: () => d.close() }))
+      : head(t('notes')))
+    const shownFolders = here ? [] : store.folders.filter(f => f.name.toLowerCase().includes(q))
     const items = store.sorted().flatMap(n => {
-      if (!q) return [{ n, at: -1, sub: new Date(n.updated).toLocaleDateString(store.settings.lang === 'ar' ? 'ar-u-nu-latn' : 'en', { dateStyle: 'medium' }) }]
+      const folder = store.folderOf(n)
+      if (!q) return (folder?.id ?? '') === inside ? [{ n, at: -1, sub: new Date(n.updated).toLocaleDateString(store.settings.lang === 'ar' ? 'ar-u-nu-latn' : 'en', { dateStyle: 'medium' }) }] : []
       const lines = n.text.split('\n'), i = lines.findIndex(l => ed.stripMarks(l).toLowerCase().includes(q))
       if (i < 0 && !titleOf(n).toLowerCase().includes(q)) return []
-      return [{ n, at: i, sub: i < 0 ? '' : ed.stripMarks(lines[i]) }]
+      return [{ n, at: i, sub: i < 0 ? '' : ed.stripMarks(lines[i]), where: folder?.name }]
     })
-    list.replaceChildren(...items.map(({ n, at, sub }) => h('li', { class: n.id === note.id ? 'now' : '' },
-      h('button', { onclick: () => {
-        d.close()
-        openNote(n, at < 0 ? undefined : n.text.split('\n').slice(0, at + 1).join('\n').length)
-      } }, h('span', { dir: 'auto' }, titleOf(n)), h('small', { dir: 'auto' }, sub)),
-      h('button', { 'aria-label': t('edit') + ': ' + titleOf(n), html: icon('more'), onclick: () => noteOptions(n, fill) }))))
-    if (!items.length) list.append(h('li', {}, h('p', { style: 'margin:16px 0' }, t('noResults'))))
+    list.replaceChildren(
+      ...shownFolders.map(f => h('li', {},
+        h('button', { onclick: () => enter(f.id) }, h('i', { html: icon('folder') }), h('span', { dir: 'auto' }, f.name), h('small', {}, String(count(f)))),
+        h('button', { 'aria-label': t('edit') + ': ' + f.name, html: icon('more'), onclick: () => folderOptions(f, fill) }))),
+      ...items.map(({ n, at, sub, where }: { n: Note; at: number; sub: string; where?: string }) => h('li', { class: n.id === note.id ? 'now' : '' },
+        h('button', { onclick: () => {
+          d.close()
+          openNote(n, at < 0 ? undefined : n.text.split('\n').slice(0, at + 1).join('\n').length)
+        } }, h('span', { dir: 'auto' }, titleOf(n)), h('small', { dir: 'auto' }, sub), where ? h('small', { class: 'where' }, h('i', { html: icon('folder') }), h('bdi', {}, where)) : null),
+        h('button', { 'aria-label': t('edit') + ': ' + titleOf(n), html: icon('more'), onclick: () => noteOptions(n, fill) }))))
+    if (!items.length && !shownFolders.length) list.append(h('li', {}, h('p', { style: 'margin:16px 0' }, t(q ? 'noResults' : 'emptyFolder'))))
   }
   const d = dialog([
-    head(t('notes')),
-    h('div', { class: 'btns', style: 'margin:0 0 12px' }, btn(t('newNote'), () => { d.close(); openNote(createNote()); ta.focus() }, 'main'),
-      btn(t('fromTemplate'), () => { d.close(); openTemplates() })),
+    top,
+    h('div', { class: 'btns', style: 'margin:0 0 12px' }, btn(t('newNote'), () => { d.close(); openNote(createNote('', '', inside)); ta.focus() }, 'main'),
+      btn(t('fromTemplate'), () => { d.close(); openTemplates(false, inside) }), add),
     search, list,
   ], 'side')
   fill()
@@ -384,6 +427,7 @@ function noteOptions(n: Note, refresh: () => void) {
   const d = dialog([head(titleOf(n)), h('div', { class: 'btns' },
     btn(t('rename'), () => { d.close(); renameNote(n, refresh) }),
     btn(t('duplicate'), () => { d.close(); store.saveNote({ ...n, id: store.newId(), updated: Date.now() }); refresh() }),
+    btn(t('moveTo'), () => { d.close(); moveNote(n, refresh) }),
     btn(t('copy'), () => { d.close(); copy(asText(n)) }),
     btn(t('saveAsTemplate'), () => { d.close(); editTemplate(null, () => {}, n) }),
     btn(t(boxed ? 'uncheckAll' : 'checkAll'), () => { d.close(); openNote(n); commit(n.text.split('\n').map(l => boxed ? l.replace(/^\s*[☐☑] ?/, '') : l.trim() ? '☑ ' + l : l).join('\n'), 0); refresh() }),
@@ -394,13 +438,13 @@ function noteOptions(n: Note, refresh: () => void) {
     }) }, 'bad'))])
 }
 // ---------- templates ----------
-function openTemplates(insert = false) {
+function openTemplates(insert = false, folder = store.folderOf(note)?.id ?? '') {
   const at = state()
   const list = h('ul', { class: 'list' }), hint = h('p')
   const start = (x: Template) => {
     d.close()
     const text = ed.keepOrder(x.text, 0).text
-    openNote({ ...createNote(text, x.name), excluded: [...x.excluded] }, ed.firstGap(text))
+    openNote({ ...createNote(text, x.name, folder), excluded: [...x.excluded] }, ed.firstGap(text))
     persist()
     ta.focus({ preventScroll: true })
   }
@@ -663,17 +707,19 @@ function pickDate() {
 }
 
 /** Small number pad for a function's value or a line number. `inline` is for people who would rather type in the note. */
-function askValue(heading: string, kind: 'one' | 'many' | 'line' | 'number', done: (v: string) => void, inline?: () => void) {
+function askValue(heading: string, kind: 'one' | 'many' | 'line' | 'number', done: (v: string) => void, inline?: () => void, about?: string) {
   let v = ''
   const at = state()
-  const shown = h('output', {})
+  const shown = h('output', {}), help = h('p', { dir: 'auto', hidden: true }, about ?? '')
   const add = (s: string) => { v += s; buzz(); shown.textContent = v }
   const back = () => { v = v.replace(/(, |.)$/u, ''); buzz(); shown.textContent = v }
   const finish = (f: () => void) => { d.close(); ta.setSelectionRange(at.start, at.end); f(); ta.focus({ preventScroll: true }) }
   const ok = () => finish(() => v.trim() ? done(v.replace(/[\s,]+$/, '')) : inline?.())
   const keys = kind === 'line' ? ['7', '8', '9', '', '4', '5', '6', '', '1', '2', '3', '', '', '0'] : kind === 'number' ? ['7', '8', '9', '-', '4', '5', '6', '000', '1', '2', '3', '00', '0', '.'] : ['7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', kind === 'many' ? ', ' : 'π', '0', '00', '.', '$']
   const d = dialog([
-    h('h2', { style: 'text-align:center' }, h('bdi', { dir: kind === 'line' ? 'auto' : 'ltr' }, heading)),
+    h('div', { class: 'head ask' }, h('h2', {}, h('bdi', { dir: kind === 'line' ? 'auto' : 'ltr' }, heading)),
+      about ? h('button', { type: 'button', class: 'q', 'aria-label': t('help'), 'aria-expanded': 'false', onclick: (e: Event) => { help.hidden = !help.hidden; (e.currentTarget as Element).setAttribute('aria-expanded', String(!help.hidden)) } }, '?') : null),
+    help,
     h('div', { class: 'shown' }, shown, h('button', { type: 'button', 'aria-label': t('backspace'), html: icon('back'), onclick: back })),
     h('div', { class: 'nums' }, ...keys.map(k => k ? h('button', { type: 'button', onclick: () => add(k) }, k === '-' ? '−' : k.trim()) : h('span'))),
     h('div', { class: 'btns' }, btn(t('ok'), ok, 'main'), inline ? btn(t('inLine'), () => finish(inline)) : '', btn(t('cancel'), () => finish(() => {}))),
@@ -689,18 +735,19 @@ function askValue(heading: string, kind: 'one' | 'many' | 'line' | 'number', don
   })
 }
 const MANY = /^(sum|avg|min|max|round|rup|rdown|rhup|ceil|floor|nPr|nCr)$/
-function callFunction(name: string, params = MANY.test(name) ? ['x', 'y'] : ['x']) {
+function callFunction(name: string, params = MANY.test(name) ? ['x', 'y'] : ['x'], about = helpFor(name, store.settings.lang)) {
   const inline = () => apply(name === '√' ? ed.insert(state(), '√') : ed.call(state(), name))
   const s = state()
   // With a selection, or right before a value, the value is already there
   if (!store.settings.popup || s.start !== s.end || /^[\p{L}\p{N}.$(√]/u.test(s.text.slice(s.end))) { inline(); return }
   askValue(name === '√' ? '√' : ordered(signature({ name, params })), params.length > 1 ? 'many' : 'one',
-    v => apply(ed.insert(state(), name !== '√' ? `${name}(${v})` : /^(\$?\d+|[\d.]+|π)$/.test(v) ? '√' + v : `√(${v})`)), inline)
+    v => apply(ed.insert(state(), name !== '√' ? `${name}(${v})` : /^(\$?\d+|[\d.]+|π)$/.test(v) ? '√' + v : `√(${v})`)), inline, about)
 }
+const callOwn = (f: OwnFunction) => callFunction(f.name, f.params, '\u2066' + ordered(`${signature(f)} = ${f.body}`) + '\u2069')
 function lineRef() {
   const inline = () => apply(ed.insert(state(), '$'))
   if (!store.settings.popup || /^\d/.test(ta.value.slice(ta.selectionEnd))) { inline(); return }
-  askValue(t('lineNo'), 'line', v => apply(ed.insert(state(), '$' + v)), inline)
+  askValue(t('lineNo'), 'line', v => apply(ed.insert(state(), '$' + v)), inline, helpFor('$', store.settings.lang))
 }
 
 const COMMAND: Record<Command, Act> = {
@@ -737,7 +784,7 @@ function resolve(code: Code): Act | null {
     if (x) return { label: x.name, run: () => useExt(kind, x) }
   }
   const f = store.extensions.functions.find(e => e.id === v)
-  if (f) return { label: f.name, run: () => callFunction(f.name, f.params) }
+  if (f) return { label: f.name, run: () => callOwn(f) }
   return null
 }
 
@@ -841,7 +888,7 @@ function renderPad() {
 function extPage() {
   const one = (kind: Kind) => store.extensions[kind].map(x => h('button', { onclick: () => { buzz(); useExt(kind, x); ta.focus({ preventScroll: true }) } }, h('span', { dir: 'auto' }, x.name), h('small', { dir: 'ltr' }, x.value)))
   return h('div', { class: 'mine' }, ...one('constants'), ...one('actions'),
-    ...store.extensions.functions.map(x => h('button', { onclick: () => { buzz(); callFunction(x.name, x.params); if (!document.querySelector('dialog')) ta.focus({ preventScroll: true }) } }, h('span', { dir: 'ltr' }, ordered(signature(x))), h('small', { dir: 'ltr' }, ordered(x.body)))),
+    ...store.extensions.functions.map(x => h('button', { onclick: () => { buzz(); callOwn(x); if (!document.querySelector('dialog')) ta.focus({ preventScroll: true }) } }, h('span', { dir: 'ltr' }, ordered(signature(x))), h('small', { dir: 'ltr' }, ordered(x.body)))),
     h('button', { class: 'add', onclick: () => editExtension('constants', null, () => {}) }, t('newConst')),
     h('button', { class: 'add', onclick: () => editExtension('actions', null, () => {}) }, t('newAct')),
     h('button', { class: 'add', onclick: () => editFunction(null, () => {}) }, t('newFunction')))

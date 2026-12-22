@@ -3,7 +3,8 @@ import type { Angle, Constant, Format, Rounding, UserFunction } from './engine'
 import { cleanKeypads, readyKeypads, type Keypad } from './keypads'
 import type { Lang } from './i18n'
 
-export interface Note { id: string; name: string; text: string; excluded: number[]; updated: number }
+export interface Note { id: string; name: string; text: string; excluded: number[]; updated: number; /** id of its folder; empty outside folders */ folder: string }
+export interface Folder { id: string; name: string }
 export interface Template { id: string; name: string; text: string; excluded: number[] }
 export interface Extension extends Constant { id: string }
 export interface Settings extends Format {
@@ -37,7 +38,7 @@ const defaultSettings = (): Settings => ({
   angle: 'rad', align: 'right', taxRate: 0, taxDecimals: 0, taxRounding: 'half',
 })
 
-const NOTE = 'satr:note:', SETTINGS = 'satr:settings', EXT = 'satr:extensions', PADS = 'satr:keypads', OPEN = 'satr:open', KEYBOARD = 'satr:keyboard', TEMPLATES = 'satr:templates'
+const NOTE = 'satr:note:', SETTINGS = 'satr:settings', EXT = 'satr:extensions', PADS = 'satr:keypads', OPEN = 'satr:open', KEYBOARD = 'satr:keyboard', TEMPLATES = 'satr:templates', FOLDERS = 'satr:folders'
 export let failed = false
 
 function read(key: string): unknown {
@@ -54,7 +55,7 @@ function cleanNote(x: unknown): Note | null {
   return {
     id: x.id, text: x.text.replace(/\r\n?/g, '\n'), name: typeof x.name === 'string' ? x.name : '',
     excluded: Array.isArray(x.excluded) ? x.excluded.filter(n => Number.isInteger(n) && n >= 0) : [],
-    updated: typeof x.updated === 'number' ? x.updated : 0,
+    updated: typeof x.updated === 'number' ? x.updated : 0, folder: typeof x.folder === 'string' ? x.folder : '',
   }
 }
 const ROUNDINGS = ['half', 'down', 'up', 'even'] as const
@@ -88,6 +89,9 @@ const cleanTemplates = (x: unknown): Template[] => (Array.isArray(x) ? x : []).f
   return n && n.name.trim() ? [{ id: n.id, name: n.name, text: n.text, excluded: n.excluded }] : []
 })
 
+const cleanFolders = (x: unknown): Folder[] => (Array.isArray(x) ? x : []).flatMap(f =>
+  isObj(f) && typeof f.id === 'string' && f.id && typeof f.name === 'string' && f.name.trim() ? [{ id: f.id, name: f.name }] : [])
+
 export const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
 
 export const notes = new Map<string, Note>()
@@ -95,6 +99,7 @@ export let settings = defaultSettings()
 export let extensions = defaultExtensions()
 export let keypads = readyKeypads()
 export let templates: Template[] = []
+export let folders: Folder[] = []
 
 export function load() {
   settings = cleanSettings(read(SETTINGS))
@@ -102,6 +107,7 @@ export function load() {
   keypads = cleanKeypads(read(PADS))
   keyboard = cleanKeyboard(read(KEYBOARD))
   templates = cleanTemplates(read(TEMPLATES))
+  folders = cleanFolders(read(FOLDERS))
   try {
     for (const k of Object.keys(localStorage)) if (k.startsWith(NOTE)) {
       const n = cleanNote(read(k))
@@ -121,6 +127,14 @@ export const saveSettings = () => write(SETTINGS, settings)
 export const saveExtensions = () => write(EXT, extensions)
 export const saveKeypads = (list: Keypad[]) => { keypads = list; write(PADS, list) }
 export const saveTemplates = (list: Template[]) => { templates = list; write(TEMPLATES, list) }
+export const saveFolders = (list: Folder[]) => { folders = list.sort((a, b) => a.name.localeCompare(b.name)); write(FOLDERS, folders) }
+/** Undefined outside folders, also when the folder is gone. */
+export const folderOf = (n: Pick<Note, 'folder'>) => folders.find(f => f.id === n.folder)
+/** The notes of a deleted folder are kept, outside folders. */
+export function removeFolder(id: string) {
+  for (const n of notes.values()) if (n.folder === id) { n.folder = ''; saveNote(n) }
+  saveFolders(folders.filter(f => f.id !== id))
+}
 /** Height of the phone's keyboard, as last seen at this screen width. */
 const cleanKeyboard = (x: unknown) => isObj(x) && typeof x.width === 'number' && typeof x.height === 'number' && x.height > 0 ? { width: x.width, height: x.height } : null
 export let keyboard: { width: number; height: number } | null = null
@@ -129,7 +143,7 @@ export const lastOpen = () => read(OPEN) as string | null
 export const setOpen = (id: string) => write(OPEN, id)
 export const sorted = () => [...notes.values()].sort((a, b) => b.updated - a.updated)
 
-export const exportAll = () => JSON.stringify({ app: 'satr', version: 1, notes: sorted(), settings, extensions, keypads, templates }, null, 1)
+export const exportAll = () => JSON.stringify({ app: 'satr', version: 1, notes: sorted(), settings, extensions, keypads, templates, folders }, null, 1)
 
 /** Entries of a backup, then ours that it doesn't have. */
 function merge<T extends { id: string; name: string }>(theirs: T[], ours: T[]): T[] {
@@ -141,10 +155,19 @@ function merge<T extends { id: string; name: string }>(theirs: T[], ours: T[]): 
 export function importAll(json: string): number {
   const data: unknown = JSON.parse(json)
   if (!isObj(data) || data.app !== 'satr' || !Array.isArray(data.notes)) throw new Error('not a backup')
+  // A folder with the same name on both sides is one folder
+  const added: Folder[] = [], same = new Map<string, string>()
+  for (const f of cleanFolders(data.folders)) {
+    if (folders.some(o => o.id === f.id)) continue
+    const twin = [...folders, ...added].find(o => o.name.toLowerCase() === f.name.toLowerCase())
+    if (twin) same.set(f.id, twin.id); else added.push(f)
+  }
+  if (added.length) saveFolders([...folders, ...added])
   let n = 0
   for (const raw of data.notes) {
     const note = cleanNote(raw)
     if (!note) continue
+    note.folder = same.get(note.folder) ?? note.folder
     const mine = notes.get(note.id)
     if (!mine || mine.updated < note.updated) { saveNote(note); n++ }
   }
