@@ -1,0 +1,53 @@
+import { expect, test } from 'vitest'
+import { action, backspace, deleteLine, followLines, insert, keepOrder, LRM, operator, paren, subtotal, type Edit } from '../src/edit'
+
+const at = (s: string): Edit => { const i = s.indexOf('|'); return { text: s.replace('|', ''), start: i, end: i } }
+const show = (e: Edit) => e.text.slice(0, e.start) + '|' + e.text.slice(e.start)
+
+test('operators', () => {
+  expect(show(operator(at('10|'), '+'))).toBe('10 + |')
+  expect(show(operator(at('10 + |'), '*'))).toBe('10 * |')
+  expect(show(operator(at('|'), '-'))).toBe('-|')
+  expect(show(operator(at('10 * |'), '-'))).toBe('10 * -|')
+  expect(show(action(at('10|'), '*2'))).toBe('10 *2|')
+  expect(show(action(at('25 * |'), '$1'))).toBe('25 * $1|')
+})
+test('parentheses', () => {
+  expect(show(paren(at('2 * |')))).toBe('2 * (|')
+  expect(show(paren(at('(2 + 3|')))).toBe('(2 + 3)|')
+})
+test('backspace', () => {
+  expect(show(backspace(at('10 + |'), []))).toBe('10|')
+  expect(show(backspace(at('10Half|'), ['Half']))).toBe('10|')
+  expect(show(backspace(at('ab' + LRM + '|'), []))).toBe('a|')
+  expect(show(backspace(at('1\n|2'), []))).toBe('1|2')
+  expect(show(backspace(at('|2'), []))).toBe('|2')
+})
+test('lines', () => {
+  expect(show(deleteLine(at('1\n2|\n3')))).toBe('1\n|3')
+  expect(show(deleteLine(at('1\n2|')))).toBe('1|')
+  expect(show(deleteLine(at('1|')))).toBe('|')
+  expect(show(subtotal(at('5|'), 'ST'))).toBe('5\nST\n|')
+  expect(show(subtotal(at('5\n|'), 'ST'))).toBe('5\nST\n|')
+  expect(show(insert(at('1|2'), '000'))).toBe('1000|2')
+})
+test('references follow lines', () => {
+  const f = (a: string, b: string, ex: number[] = [], c = 0) => { const r = followLines(a, b, new Set(ex), c); return [r.text, [...r.excluded], r.caret] }
+  expect(f('5\n6\n$1+$2', '5\n\n6\n$1+$2', [1])).toEqual(['5\n\n6\n$1+$3', [2], 0])
+  expect(f('5\n6\n$1+$2', '5\n$1+$2', [1])).toEqual(['5\n$1+$0', [], 0])
+  expect(f('5\n$1', '5\n$1\n', [0])).toEqual(['5\n$1\n', [0], 0])
+  const lines = Array.from({ length: 9 }, () => '1').join('\n')
+  expect(f(lines + '\n$9', '0\n' + lines + '\n$9', [], 22)).toEqual(['0\n' + lines + '\n$10', [], 23])
+})
+test('exclusion survives retyping a line but not clearing the note', () => {
+  const ex = (a: string, b: string) => [...followLines(a, b, new Set([0]), 0).excluded]
+  expect(ex('89500\n5', '\n5')).toEqual([0])
+  expect(ex('89500\n5', '')).toEqual([])
+  expect(ex('1\n2\n3', '7\n8')).toEqual([])
+})
+test('Arabic words keep the written order of a sum', () => {
+  expect(keepOrder('الإيجار - 10', 12)).toEqual({ text: 'الإيجار' + LRM + ' - 10', caret: 13 })
+  const once = keepOrder('الإيجار - 10', 12)
+  expect(keepOrder(once.text, once.caret)).toEqual(once)
+  expect(keepOrder('مرحبا، كيف - حالك', 3).text).not.toContain(LRM)
+})

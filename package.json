@@ -1,0 +1,22 @@
+{
+  "name": "satr",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "test": "vitest run",
+    "check": "tsc --noEmit",
+    "build": "tsc --noEmit && vite build",
+    "build:single": "vite build --mode single"
+  },
+  "devDependencies": {
+    "typescript": "^7.1.2",
+    "vite": "^8.4.5",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "decimal.js": "^10.6.0"
+  }
+}

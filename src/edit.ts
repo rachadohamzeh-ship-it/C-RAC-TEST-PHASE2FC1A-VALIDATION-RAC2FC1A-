@@ -1,0 +1,119 @@
+// Pure text-editing operations shared by the keypad and the keyboard. No DOM access.
+export const LRM = '\u200e'
+
+export interface Edit { text: string; start: number; end: number }
+
+/**
+ * Arabic words flip the visual order of the numbers after them ("rent - 10" would read "10 - rent").
+ * An invisible left-to-right mark after the word keeps the sum in its written order.
+ */
+export function keepOrder(text: string, caret: number): { text: string; caret: number } {
+  let shift = 0, base = 0
+  const out = text.split('\n').map(line => {
+    const at = base
+    base += line.length + 1
+    if (!/[\d$٠-٩۰-۹]/.test(line)) return line
+    return line.replace(/[\u0600-\u06ff\u0750-\u077f]+(?=[ \t]*[^\u0600-\u06ff\u0750-\u077f\s\u200e])/g, (m, off: number) => {
+      if (at + off + m.length <= caret) shift++
+      return m + LRM
+    })
+  }).join('\n')
+  return { text: out, caret: caret + shift }
+}
+
+export const stripMarks = (s: string) => s.replaceAll(LRM, '')
+
+/**
+ * After lines were added or removed, keep "$n" references and excluded lines attached to the
+ * lines they meant. A reference to a deleted line becomes "$0", which shows as an error.
+ */
+export function followLines(before: string, after: string, excluded: ReadonlySet<number>, caret: number) {
+  if (!after.trim()) return { text: after, excluded: new Set<number>(), caret }
+  const a = before.split('\n'), b = after.split('\n')
+  let pre = 0
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++
+  let suf = 0
+  while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++
+  const delta = b.length - a.length
+  if (!delta) return { text: after, excluded: new Set(excluded), caret }
+
+  const midA = a.slice(pre, a.length - suf), midB = b.slice(pre, b.length - suf)
+  const map = (k: number) =>
+    k < pre ? k
+      : k >= a.length - suf ? k + delta
+        : midB.length ? pre + Math.min(k - pre, midB.length - 1) : -1
+  const sameContent = midA.join('') === midB.join('') // a line was split or joined
+  let base = 0, shift = 0
+  const text = b.map((line, i) => {
+    const at = base
+    base += line.length + 1
+    if (i >= pre && i < b.length - suf && !sameContent) return line
+    return line.replace(/\$(\d+)/g, (m, n: string, off: number) => {
+      const k = Number(n) - 1
+      if (k < 0 || k >= a.length) return m
+      const r = '$' + (map(k) + 1)
+      if (at + off + m.length <= caret) shift += r.length - m.length
+      return r
+    })
+  }).join('\n')
+  const next = new Set<number>()
+  for (const k of excluded) { const n = k >= pre && k < a.length - suf && !sameContent ? -1 : map(k); if (n >= 0) next.add(n) }
+  return { text, excluded: next, caret: caret + shift }
+}
+
+const splice = (e: Edit, s: string, start = e.start, end = e.end): Edit => {
+  const c = start + s.length
+  return { text: e.text.slice(0, start) + s + e.text.slice(end), start: c, end: c }
+}
+const lineStart = (e: Edit) => e.text.lastIndexOf('\n', e.start - 1) + 1
+const lineEnd = (e: Edit, from = e.end) => { const i = e.text.indexOf('\n', from); return i < 0 ? e.text.length : i }
+const before = (e: Edit) => e.text.slice(lineStart(e), e.start)
+
+export const insert = (e: Edit, s: string) => splice(e, s)
+
+export function operator(e: Edit, op: string): Edit {
+  const b = before(e)
+  if (op === '-' && /(^|[(*/^,;=])\s*$/.test(b)) return splice(e, '-')
+  const prev = / *[-+*/] *$/.exec(b)
+  // a second operator replaces the first one
+  if (prev && b.slice(0, prev.index).trim()) return splice(e, ` ${op} `, e.start - prev[0].length)
+  return splice(e, (/(^|\s)$/.test(b) ? '' : ' ') + op + ' ')
+}
+
+/** User-defined action: types its text; "*2" gets a space before it. */
+export function action(e: Edit, value: string): Edit {
+  return splice(e, /^[-+*/]/.test(value) && /\S$/.test(before(e)) ? ' ' + value : value)
+}
+
+export function paren(e: Edit): Edit {
+  const b = before(e)
+  const open = b.split('(').length - b.split(')').length
+  return splice(e, open > 0 && !/[-+*/^(,;]\s*$/.test(b) ? ')' : '(')
+}
+
+export function backspace(e: Edit, names: string[]): Edit {
+  if (e.start !== e.end) return splice(e, '')
+  if (!e.start) return e
+  const b = before(e)
+  const op = / [-+*/] $/.exec(b)
+  if (op) return splice(e, '', e.start - op[0].length)
+  const name = names.find(n => n && b.endsWith(n) && !/[\p{L}_]$/u.test(b.slice(0, -n.length)))
+  if (name) return splice(e, '', e.start - name.length)
+  let n = 1
+  while (e.text[e.start - n] === LRM && n < e.start) n++
+  const low = e.text.charCodeAt(e.start - n)
+  if (low >= 0xdc00 && low <= 0xdfff) n++
+  return splice(e, '', e.start - n)
+}
+
+export function deleteLine(e: Edit): Edit {
+  const s = lineStart(e), end = lineEnd(e)
+  if (end < e.text.length) return { ...splice(e, '', s, end + 1), start: s, end: s }
+  return splice(e, '', Math.max(0, s - 1), end)
+}
+
+export function subtotal(e: Edit, word: string): Edit {
+  if (!before(e).trim() && !e.text.slice(e.end, lineEnd(e)).trim()) return splice(e, word + '\n')
+  const end = lineEnd(e)
+  return splice(e, '\n' + word + '\n', end, end)
+}

@@ -1,0 +1,9 @@
+const P: Record<string, string> = {
+  menu: 'M4 7h16M4 12h16M4 17h16', plus: 'M12 5v14M5 12h14', gear: 'M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5',
+  back: 'M9 5H20V19H9L3 12ZM12 9.5l5 5M17 9.5l-5 5', left: 'M20 12H5M11 6l-6 6 6 6', enter: 'M20 5v8H5M10 8l-5 5 5 5',
+  clear: 'M5 7h14M9 7V4h6v3M7 7l1 13h8l1-13M10 11l4 5M14 11l-4 5', delline: 'M3 7h10M6 7V4h4v3M4.5 7l1 13h5l1-13M16 9h5M16 13h5M16 17h5',
+  undo: 'M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10h-3', redo: 'M16 5l4 4-4 4M20 9H10a5 5 0 0 0 0 10h3',
+  copy: 'M9 9h11v11H9zM5 15H4V4h11v1', paste: 'M8 5H5v15h14V5h-3M9 3h6v4H9z', date: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', space: 'M5 11v4h14v-4',
+  star: 'M12 4l2.5 5.2 5.5.7-4 3.9 1 5.7-5-2.8-5 2.8 1-5.7-4-3.9 5.5-.7z', down: 'M3 5h18v10H3zM7 9h.01M12 9h.01M17 9h.01M8 12h8M9 18l3 3 3-3', more: 'M12 6v.01M12 12v.01M12 18v.01', close: 'M6 6l12 12M18 6L6 18',
+}
+export const icon = (n: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[n]}"/></svg>`
