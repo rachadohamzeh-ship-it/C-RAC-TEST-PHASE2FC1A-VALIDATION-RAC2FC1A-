@@ -505,7 +505,7 @@ function copySelection() {
 const today = () => { const d = new Date(), p = (n: number) => String(n).padStart(2, '0'); return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}` }
 
 const COMMAND: Record<Command, Act> = {
-  enter: { icon: 'enter', aria: 'enter', run: () => apply(ed.insert(state(), '\n')) },
+  enter: { icon: 'enter', aria: 'enter', run: () => apply(ed.enter(state())) },
   back: { icon: 'back', aria: 'backspace', repeat: true, run: () => apply(ed.backspace(state(), [...store.extensions.constants.map(c => c.name), 'Ans', ...FUNCTION_NAMES.map(n => n + '(')]), true) },
   clear: { icon: 'clear', aria: 'clear', run: () => commit('', 0) },
   delline: { icon: 'delline', aria: 'deletedLine', run: () => apply(ed.deleteLine(state())) },
@@ -527,7 +527,9 @@ function resolve(code: Code): Act | null {
   if (code[0] === 'o') return { label: ({ '*': '×', '/': '÷', '-': '−' } as Record<string, string>)[v] ?? v, run: () => apply(ed.operator(state(), v)) }
   if (code[0] === 't') {
     const label = v.trim()
-    return { label: label.length > 1 ? label.replace(/\($/, '') : label, run: () => apply(ed.insert(state(), v), /^[\d.]+$/.test(v)) }
+    if (v.length > 1 && v.endsWith('(')) return { label: v.slice(0, -1), run: () => apply(ed.call(state(), v.slice(0, -1))) }
+    if (v === ')') return { label, run: () => apply(ed.close(state())) }
+    return { label, run: () => apply(ed.insert(state(), v), /^[\d.]+$/.test(v)) }
   }
   for (const kind of ['actions', 'constants'] as const) {
     const x = store.extensions[kind].find(e => e.id === v)

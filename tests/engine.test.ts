@@ -80,3 +80,6 @@ test('bankers rounding', () => {
   const v = (s: string) => format(compute([s], new Set(), []).rows[0].value!, { ...F, decimals: 0, rounding: 'even' })
   expect([v('2.5'), v('3.5')]).toEqual(['2', '4'])
 })
+
+test.each([['lkm_kml()', ''], ['lkm_kml())', ''], ['lkm_kml)', ''], ['5 * 8lkm_kml(100)', '40'], ['5 * (3 + )', '15'], ['max(1, )', '1'],
+  ['lkm_kml(270)', '0.37'], ['lkm_kml(190)', '0.526'], ['lkm_kml(4)', '25'], ['5 * ', '5']])('screen recording: %s → %s', (a, b) => expect(one(a)).toBe(b))

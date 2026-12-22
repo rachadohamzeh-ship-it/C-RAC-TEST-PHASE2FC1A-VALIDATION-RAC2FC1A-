@@ -51,3 +51,17 @@ test('Arabic words keep the written order of a sum', () => {
   expect(keepOrder(once.text, once.caret)).toEqual(once)
   expect(keepOrder('مرحبا، كيف - حالك', 3).text).not.toContain(LRM)
 })
+
+const cursor = (s: string) => ({ text: s.replace('|', ''), start: s.indexOf('|'), end: s.indexOf('|') })
+const marked = (e: { text: string; start: number }) => e.text.slice(0, e.start) + '|' + e.text.slice(e.start)
+test('functions are typed with both brackets', async () => {
+  const ed = await import('../src/edit')
+  expect(marked(ed.call(cursor('5 * 8|'), 'lkm_kml'))).toBe('5 * 8lkm_kml(|)')
+  expect(marked(ed.call(cursor('|16'), 'sqrt'))).toBe('sqrt(|16')
+  expect(ed.call({ text: '16', start: 0, end: 2 }, 'sqrt').text).toBe('sqrt(16)')
+  expect(marked(ed.paren(cursor('lkm_kml(20|)')))).toBe('lkm_kml(20)|')
+  expect(marked(ed.close(cursor('((2|)')))).toBe('((2)|)')
+  expect(marked(ed.enter(cursor('lkm_kml(20|)\n7')))).toBe('lkm_kml(20)\n|\n7')
+  expect(marked(ed.enter(cursor('1|2')))).toBe('1\n|2')
+  expect(marked(ed.backspace(cursor('2 + sqrt(|)'), ['sqrt(']))).toBe('2 + |')
+})

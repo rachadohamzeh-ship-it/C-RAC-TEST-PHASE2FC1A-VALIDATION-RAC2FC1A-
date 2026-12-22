@@ -85,10 +85,36 @@ export function action(e: Edit, value: string): Edit {
   return splice(e, /^[-+*/]/.test(value) && /\S$/.test(before(e)) ? ' ' + value : value)
 }
 
+const after = (e: Edit) => e.text.slice(e.end, lineEnd(e))
+
+/** Types "name()" with the cursor inside; a selection becomes the argument. */
+export function call(e: Edit, name: string): Edit {
+  if (e.start !== e.end) {
+    const inside = e.text.slice(e.start, e.end)
+    if (!inside.includes('\n')) return splice(e, `${name}(${inside})`)
+  }
+  if (/^[\p{L}\p{N}.$(√]/u.test(after(e))) return splice(e, name + '(')
+  const r = splice(e, name + '()')
+  return { ...r, start: r.start - 1, end: r.end - 1 }
+}
+
+/** ")" steps over a bracket that is already there. */
+export function close(e: Edit): Edit {
+  const line = before(e) + after(e)
+  if (e.start === e.end && after(e)[0] === ')' && line.split('(').length <= line.split(')').length) return { ...e, start: e.end + 1, end: e.end + 1 }
+  return splice(e, ')')
+}
+
+/** New line; from inside the last brackets it goes after them instead of splitting them. */
+export const enter = (e: Edit): Edit => {
+  const rest = after(e)
+  return e.start === e.end && /^\)+\s*$/.test(rest) ? splice(e, '\n', e.end + rest.length, e.end + rest.length) : splice(e, '\n')
+}
+
 export function paren(e: Edit): Edit {
   const b = before(e)
   const open = b.split('(').length - b.split(')').length
-  return splice(e, open > 0 && !/[-+*/^(,;]\s*$/.test(b) ? ')' : '(')
+  return open > 0 && !/[-+*/^(,;]\s*$/.test(b) ? close(e) : splice(e, '(')
 }
 
 export function backspace(e: Edit, names: string[]): Edit {
@@ -98,7 +124,8 @@ export function backspace(e: Edit, names: string[]): Edit {
   const op = / [-+*/] $/.exec(b)
   if (op) return splice(e, '', e.start - op[0].length)
   const name = names.find(n => n && b.endsWith(n) && !/[\p{L}_]$/u.test(b.slice(0, -n.length)))
-  if (name) return splice(e, '', e.start - name.length)
+  // "sqrt(" goes together with the bracket that was typed for it
+  if (name) return splice(e, '', e.start - name.length, e.start + (name.endsWith('(') && after(e)[0] === ')' ? 1 : 0))
   let n = 1
   while (e.text[e.start - n] === LRM && n < e.start) n++
   const low = e.text.charCodeAt(e.start - n)

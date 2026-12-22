@@ -227,7 +227,16 @@ function trimTokens(tokens: Token[]): Token[] {
   while (end && ['+', '-', '*', '/', '^', 'mod', '(', ','].includes(t[end - 1].op ?? '')) end--
   while (end && t[end - 1].t === 'fn') end--
   while (end && ['+', '-', '*', '/', '^', 'mod', '(', ','].includes(t[end - 1].op ?? '')) end--
-  return t.slice(0, end)
+  // The bracket of a sum still being typed is already closed: "5 * (3 + )" counts as 5 * (3), "sqrt()" has no result yet
+  const out: Token[] = []
+  for (const x of t.slice(0, end)) {
+    if (x.op === ')') {
+      while (['+', '-', '*', '/', '^', 'mod', ','].includes(out.at(-1)?.op ?? '')) out.pop()
+      if (out.at(-1)?.op === '(') return []
+    }
+    out.push(x)
+  }
+  return out
 }
 
 interface Env {
