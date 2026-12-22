@@ -4,6 +4,7 @@ import { cleanKeypads, readyKeypads, type Keypad } from './keypads'
 import type { Lang } from './i18n'
 
 export interface Note { id: string; name: string; text: string; excluded: number[]; updated: number }
+export interface Template { id: string; name: string; text: string; excluded: number[] }
 export interface Extension extends Constant { id: string }
 export interface Settings extends Format {
   lang: Lang
@@ -34,7 +35,7 @@ const defaultSettings = (): Settings => ({
   angle: 'rad', align: 'right', taxRate: 0, taxDecimals: 0, taxRounding: 'half',
 })
 
-const NOTE = 'satr:note:', SETTINGS = 'satr:settings', EXT = 'satr:extensions', PADS = 'satr:keypads', OPEN = 'satr:open'
+const NOTE = 'satr:note:', SETTINGS = 'satr:settings', EXT = 'satr:extensions', PADS = 'satr:keypads', OPEN = 'satr:open', TEMPLATES = 'satr:templates'
 export let failed = false
 
 function read(key: string): unknown {
@@ -77,17 +78,24 @@ function cleanExtensions(x: unknown): Extensions {
   return isObj(x) ? { constants: list(x.constants), actions: list(x.actions) } : defaultExtensions()
 }
 
+const cleanTemplates = (x: unknown): Template[] => (Array.isArray(x) ? x : []).flatMap(v => {
+  const n = cleanNote(v)
+  return n && n.name.trim() ? [{ id: n.id, name: n.name, text: n.text, excluded: n.excluded }] : []
+})
+
 export const newId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8)
 
 export const notes = new Map<string, Note>()
 export let settings = defaultSettings()
 export let extensions = defaultExtensions()
 export let keypads = readyKeypads()
+export let templates: Template[] = []
 
 export function load() {
   settings = cleanSettings(read(SETTINGS))
   extensions = cleanExtensions(read(EXT))
   keypads = cleanKeypads(read(PADS))
+  templates = cleanTemplates(read(TEMPLATES))
   try {
     for (const k of Object.keys(localStorage)) if (k.startsWith(NOTE)) {
       const n = cleanNote(read(k))
@@ -106,11 +114,12 @@ export function removeNote(id: string) { notes.delete(id); try { localStorage.re
 export const saveSettings = () => write(SETTINGS, settings)
 export const saveExtensions = () => write(EXT, extensions)
 export const saveKeypads = (list: Keypad[]) => { keypads = list; write(PADS, list) }
+export const saveTemplates = (list: Template[]) => { templates = list; write(TEMPLATES, list) }
 export const lastOpen = () => read(OPEN) as string | null
 export const setOpen = (id: string) => write(OPEN, id)
 export const sorted = () => [...notes.values()].sort((a, b) => b.updated - a.updated)
 
-export const exportAll = () => JSON.stringify({ app: 'satr', version: 1, notes: sorted(), settings, extensions, keypads }, null, 1)
+export const exportAll = () => JSON.stringify({ app: 'satr', version: 1, notes: sorted(), settings, extensions, keypads, templates }, null, 1)
 
 /** Adds the notes of a backup; where a note exists on both sides the newer one wins. */
 export function importAll(json: string): number {
@@ -131,6 +140,10 @@ export function importAll(json: string): number {
       extensions[kind] = [...theirs[kind], ...extensions[kind].filter(e => !ids.has(e.id) && !names.has(e.name.toLowerCase()))]
     }
     saveExtensions()
+  }
+  if (data.templates) {
+    const theirs = cleanTemplates(data.templates), ids = new Set(theirs.map(x => x.id)), names = new Set(theirs.map(x => x.name.toLowerCase()))
+    saveTemplates([...theirs, ...templates.filter(x => !ids.has(x.id) && !names.has(x.name.toLowerCase()))])
   }
   if (data.keypads) saveKeypads(cleanKeypads(data.keypads))
   return n

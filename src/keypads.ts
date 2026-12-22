@@ -13,7 +13,7 @@ export interface Keypad {
   split: number
   keys: KeyDef[]
 }
-export const COMMANDS = ['enter', 'back', 'clear', 'delline', 'undo', 'redo', 'copy', 'paste', 'left', 'right', 'home', 'end', 'selleft', 'selright', 'space', 'date', 'check', 'paren', 'subtotal'] as const
+export const COMMANDS = ['enter', 'back', 'clear', 'delline', 'undo', 'redo', 'copy', 'paste', 'left', 'right', 'home', 'end', 'selleft', 'selright', 'space', 'date', 'check', 'paren', 'subtotal', 'template'] as const
 export type Command = typeof COMMANDS[number]
 export const READY = ['mine', 'numeric', 'math', 'units', 'ext'] as const
 export type ReadyId = typeof READY[number]

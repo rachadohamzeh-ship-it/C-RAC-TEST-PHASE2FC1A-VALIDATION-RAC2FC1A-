@@ -5,6 +5,7 @@ const P: Record<string, string> = {
   undo: 'M8 5L4 9l4 4M4 9h10a5 5 0 0 1 0 10h-3', redo: 'M16 5l4 4-4 4M20 9H10a5 5 0 0 0 0 10h3',
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1', paste: 'M8 5H5v15h14V5h-3M9 3h6v4H9z', date: 'M4 6h16v14H4zM4 10h16M8 3v4M16 3v4', space: 'M5 11v4h14v-4',
   right: 'M4 12h15M13 6l6 6-6 6', home: 'M5 5v14M20 12H9M14 7l-5 5 5 5', end: 'M19 5v14M4 12h11M10 7l5 5-5 5', selleft: 'M4 4h4M12 4h3M20 4v3M20 11v3M20 17v3h-3M12 20H8M4 20v-3M4 7V4M17 12H7M11 8l-4 4 4 4', selright: 'M4 4h4M12 4h3M20 4v3M20 17v3h-3M12 20H8M4 20v-3M4 14v-3M4 7V4M7 12h10M13 8l4 4-4 4', check: 'M4 4h16v16H4zM8 12l3 3 5-6', up: 'M12 19V6M6 12l6-6 6 6',
+  template: 'M6 3h9l4 4v14H6zM14 3v5h5M9.5 13h6M9.5 17h6',
   star: 'M12 4l2.5 5.2 5.5.7-4 3.9 1 5.7-5-2.8-5 2.8 1-5.7-4-3.9 5.5-.7z', down: 'M3 5h18v10H3zM7 9h.01M12 9h.01M17 9h.01M8 12h8M9 18l3 3 3-3', more: 'M12 6v.01M12 12v.01M12 18v.01', close: 'M6 6l12 12M18 6L6 18',
 }
 export const icon = (n: string) => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${P[n]}"/></svg>`

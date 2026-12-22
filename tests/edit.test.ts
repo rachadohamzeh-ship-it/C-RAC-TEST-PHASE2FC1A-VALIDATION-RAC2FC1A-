@@ -31,6 +31,17 @@ test('lines', () => {
   expect(show(subtotal(at('5\n|'), 'ST'))).toBe('5\nST\n|')
   expect(show(insert(at('1|2'), '000'))).toBe('1000|2')
 })
+test('templates', async () => {
+  const { insertLines, firstGap } = await import('../src/edit')
+  const put = (s: string, x: string) => { const e = insertLines(at(s), x); return [show(e), e.first] }
+  expect(put('|', '5\n$1*2')).toEqual(['5\n$1*2|', 0])
+  expect(put('7\n|', '5\n$1*2')).toEqual(['7\n5\n$2*2|', 1])
+  expect(put('7|\n8', '5\n$1*2 + $0')).toEqual(['7\n5\n$2*2 + $0|\n8', 1])
+  expect(put('7\n \n|8', '5')).toEqual(['7\n \n8\n5|', 3])
+  expect(firstGap('@ rate: \n25 * $1')).toBe(8)
+  expect(firstGap('x: 5\ny =\nz:')).toBe(8)
+  expect(firstGap('5\n6')).toBe(3)
+})
 test('references follow lines', () => {
   const f = (a: string, b: string, ex: number[] = [], c = 0) => { const r = followLines(a, b, new Set(ex), c); return [r.text, [...r.excluded], r.caret] }
   expect(f('5\n6\n$1+$2', '5\n\n6\n$1+$2', [1])).toEqual(['5\n\n6\n$1+$3', [2], 0])

@@ -90,3 +90,9 @@ test('second screen recording', () => {
   expect(one('cos(30)√25')).toBe('0.771')
   expect(calc('10 *2\nSubtotal').rows).toEqual(['20', '20'])
 })
+test('@ before or after a label', () => {
+  expect(calc('@ سعر الدولار: 4\n25 * $1')).toEqual({ rows: ['4', '100'], total: '100' })
+  expect(calc('rate: @ 4\n25 * $1').total).toBe('100')
+  expect(calc('☑ @ rate: 4\n1').total).toBe('1')
+  expect(calc('a@b.com: 4').total).toBe('4')
+})

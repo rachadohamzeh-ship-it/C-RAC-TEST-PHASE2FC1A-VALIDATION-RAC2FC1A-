@@ -6,7 +6,7 @@ import { translator, type Key as TKey } from './i18n'
 import { COMMANDS, READY, readyKeypads, TEXT_CHOICES, type Code, type Command, type KeyDef, type Keypad, type ReadyId } from './keypads'
 import { convert, UNITS, type Group } from './units'
 import * as store from './store'
-import type { Extension, Note } from './store'
+import type { Extension, Note, Template } from './store'
 
 type Attrs = Record<string, unknown>
 /** Small DOM builder: strings become text, never markup; `html` is only for our own icons. */
@@ -263,6 +263,10 @@ async function copy(s: string) {
 // ---------- dialogs ----------
 function dialog(kids: Node[], cls = ''): HTMLDialogElement {
   const d = h('dialog', { class: cls }, h('div', { class: 'in' }, ...kids))
+  // The tap that opened this dialog still sends its click, which would close it or press whatever is underneath
+  let touched = false
+  d.addEventListener('pointerdown', () => { touched = true }, true)
+  d.addEventListener('click', e => { if (e.detail && !touched) { e.preventDefault(); e.stopPropagation() } }, true)
   d.addEventListener('click', e => { if (e.target === d) d.close() })
   d.addEventListener('close', () => d.remove())
   document.body.append(d)
@@ -361,7 +365,8 @@ function openMenu() {
   }
   const d = dialog([
     head(t('notes')),
-    h('div', { class: 'btns', style: 'margin:0 0 12px' }, btn(t('newNote'), () => { d.close(); openNote(createNote()); ta.focus() }, 'main')),
+    h('div', { class: 'btns', style: 'margin:0 0 12px' }, btn(t('newNote'), () => { d.close(); openNote(createNote()); ta.focus() }, 'main'),
+      btn(t('fromTemplate'), () => { d.close(); openTemplates() })),
     search, list,
   ], 'side')
   fill()
@@ -372,6 +377,7 @@ function noteOptions(n: Note, refresh: () => void) {
     btn(t('rename'), () => { d.close(); renameNote(n, refresh) }),
     btn(t('duplicate'), () => { d.close(); store.saveNote({ ...n, id: store.newId(), updated: Date.now() }); refresh() }),
     btn(t('copy'), () => { d.close(); copy(asText(n)) }),
+    btn(t('saveAsTemplate'), () => { d.close(); editTemplate(null, () => {}, n) }),
     btn(t(boxed ? 'uncheckAll' : 'checkAll'), () => { d.close(); openNote(n); commit(n.text.split('\n').map(l => boxed ? l.replace(/^\s*[☐☑] ?/, '') : l.trim() ? '☑ ' + l : l).join('\n'), 0); refresh() }),
     btn(t('delete'), () => { d.close(); ask(t('confirmDelete', titleOf(n)), t('delete'), () => {
       store.removeNote(n.id)
@@ -379,6 +385,58 @@ function noteOptions(n: Note, refresh: () => void) {
       refresh()
     }) }, 'bad'))])
 }
+// ---------- templates ----------
+function openTemplates(insert = false) {
+  const at = state()
+  const list = h('ul', { class: 'list' }), hint = h('p')
+  const start = (x: Template) => {
+    d.close()
+    const text = ed.keepOrder(x.text, 0).text
+    openNote({ ...createNote(text, x.name), excluded: [...x.excluded] }, ed.firstGap(text))
+    persist()
+    ta.focus({ preventScroll: true })
+  }
+  const place = (x: Template) => {
+    d.close()
+    const e = ed.insertLines(at, x.text)
+    apply(e)
+    if (x.excluded.length) { note.excluded = [...new Set([...note.excluded, ...x.excluded.map(i => i + e.first)])]; persist(); render() }
+    ta.focus({ preventScroll: true })
+  }
+  const options = (x: Template) => {
+    const o = dialog([head(x.name), h('div', { class: 'btns' },
+      btn(t(insert ? 'newNote' : 'insertHere'), () => { o.close(); (insert ? start : place)(x) }),
+      btn(t('edit'), () => { o.close(); editTemplate(x, fill) }),
+      btn(t('delete'), () => { o.close(); ask(t('confirmDelete', x.name), t('delete'), () => { store.saveTemplates(store.templates.filter(y => y.id !== x.id)); showWarning(); fill() }) }, 'bad'))])
+  }
+  const fill = () => {
+    hint.textContent = t(!store.templates.length ? 'noTemplates' : insert ? 'templatePick' : 'templateHint')
+    list.replaceChildren(...store.templates.map(x => h('li', {},
+      h('button', { onclick: () => (insert ? place : start)(x) }, h('span', { dir: 'auto' }, x.name), h('small', {}, h('bdi', { dir: 'ltr' }, ed.stripMarks(x.text).split('\n').filter(l => l.trim()).join(' · ')))),
+      h('button', { 'aria-label': t('edit') + ': ' + x.name, html: icon('more'), onclick: () => options(x) }))))
+  }
+  const d = dialog([head(t('templates')), hint, h('div', { class: 'btns', style: 'margin:0 0 8px' }, btn(t('newTemplate'), () => editTemplate(null, fill), store.templates.length ? '' : 'main')), list])
+  fill()
+}
+/** Adds or changes a template; `from` is the note it is made of. */
+function editTemplate(x: Template | null, after: () => void, from?: Note) {
+  const old = x ?? from, before = ed.stripMarks(old?.text ?? '').trimEnd()
+  form(t(x ? 'edit' : from ? 'saveAsTemplate' : 'newTemplate'),
+    [{ label: t('name'), value: x?.name ?? (from && titleOf(from) !== t('untitled') ? titleOf(from) : '') }, { label: t('text'), value: before, area: true }],
+    ([rawName, rawText]) => {
+      const name = rawName.trim().replace(/\s+/g, ' '), text = rawText.replace(/\r\n?/g, '\n').trimEnd()
+      if (!name || !text.trim()) return t('needText')
+      if (store.templates.some(y => y.id !== x?.id && y.name.toLowerCase() === name.toLowerCase())) return t('dupName')
+      const kept = text.split('\n')
+      const excluded = [...ed.followLines(before, text, new Set(old?.excluded ?? []), 0).excluded].filter(i => kept[i]?.trim())
+      const made: Template = { id: x?.id ?? store.newId(), name, text, excluded }
+      store.saveTemplates(x ? store.templates.map(y => y.id === x.id ? made : y) : [...store.templates, made])
+      showWarning()
+      if (!store.failed) toast(t('templateSaved', name))
+      after()
+    })
+}
+
 /** The note with its results, for pasting into a message. */
 function asText(n: Note) {
   const lines = n.text.split('\n'), r = compute(n)
@@ -422,7 +480,7 @@ function openSettings() {
     head(t('settings')),
     h('h3', {}, t('keypads')),
     h('div', { class: 'btns', style: 'margin-top:8px' }, btn(t('keypads'), () => { d.close(); openKeypads() }, 'main')),
-    h('div', { class: 'btns', style: 'margin-top:8px' }, btn(t('constants'), () => { d.close(); openExtensions('constants') }), btn(t('actions'), () => { d.close(); openExtensions('actions') })),
+    h('div', { class: 'btns', style: 'margin-top:8px' }, btn(t('constants'), () => { d.close(); openExtensions('constants') }), btn(t('actions'), () => { d.close(); openExtensions('actions') }), btn(t('templates'), () => { d.close(); openTemplates() })),
     h('h3', {}, t('calculation')),
     select('decimals', 'decimals', places(10)), select('rounding', 'rounding', roundings),
     check('fixed', 'fixed'), check('group', 'group'),
@@ -584,6 +642,7 @@ const COMMAND: Record<Command, Act> = {
   selleft: { icon: 'selleft', aria: 'selleft', run: () => go('left', true) }, selright: { icon: 'selright', aria: 'selright', run: () => go('right', true) },
   space: { icon: 'space', aria: 'space', run: () => apply(ed.insert(state(), ' ')) }, date: { icon: 'date', aria: 'date', run: pickDate },
   check: { icon: 'check', aria: 'check', run: () => apply(ed.checkbox(state())) },
+  template: { icon: 'template', aria: 'template', run: () => openTemplates(true) },
   paren: { label: '( )', aria: 'paren', run: () => apply(ed.paren(state())) },
   subtotal: { label: 'ST', aria: 'subtotal', run: () => apply(ed.subtotal(state(), t('subtotalWord'))) },
 }

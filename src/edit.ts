@@ -143,6 +143,23 @@ export function deleteLine(e: Edit): Edit {
   return splice(e, '', s, end)
 }
 
+/**
+ * Puts whole lines into the note: on the current line if it is blank, otherwise below it.
+ * "$n" inside them means a line of the inserted text, so it moves along. `first` is where they start.
+ */
+export function insertLines(e: Edit, lines: string): Edit & { first: number } {
+  const s = lineStart(e), end = lineEnd(e), blank = !e.text.slice(s, end).trim()
+  const first = e.text.slice(0, blank ? s : end).split('\n').length - (blank ? 1 : 0)
+  const moved = lines.replace(/\$(\d+)/g, (m, n: string) => Number(n) ? '$' + (Number(n) + first) : m)
+  return { ...(blank ? splice(e, moved, s, end) : splice(e, '\n' + moved, end, end)), first }
+}
+
+/** Where to start typing in a filled-in template: after the first label with nothing behind it, else at the end. */
+export function firstGap(text: string): number {
+  const m = /^[^\n]*[:=][^\S\n]*$/m.exec(text)
+  return m ? m.index + m[0].length : text.length
+}
+
 export function subtotal(e: Edit, word: string): Edit {
   if (!before(e).trim() && !e.text.slice(e.end, lineEnd(e)).trim()) return splice(e, word + '\n')
   const end = lineEnd(e)

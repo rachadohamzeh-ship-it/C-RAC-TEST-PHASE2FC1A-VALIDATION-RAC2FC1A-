@@ -369,17 +369,21 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
       row.subtotal = true
       row.spans.push({ start: from, end: s.length, kind: 'subtotal' })
     } else {
+      // "@" may come before the label or after it: "@ rate: 4", "rate: @ 4"
+      const mark = () => {
+        const at = /^\s*@/.exec(s.slice(from))
+        if (!at) return
+        from += at[0].length
+        row.intermediate = true
+        row.spans.push({ start: from - 1, end: from, kind: 'op' })
+      }
+      mark()
       const colon = s.indexOf(':', from)
       if (colon >= 0) {
         row.spans.push({ start: from, end: colon + 1, kind: 'comment' })
         from = colon + 1
       }
-      const at = /^\s*@/.exec(s.slice(from))
-      if (at) {
-        from += at[0].length
-        row.intermediate = true
-        row.spans.push({ start: from - 1, end: from, kind: 'op' })
-      }
+      if (!row.intermediate) mark()
       const a = ASSIGN.exec(s.slice(from))
       const rhs = a && tokenize(s, from + a[0].length, names)
       if (a && rhs!.tokens.some(isValue)) {
