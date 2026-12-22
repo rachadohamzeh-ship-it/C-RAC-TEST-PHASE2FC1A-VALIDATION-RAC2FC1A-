@@ -118,7 +118,9 @@ function commit(text: string, caret: number, end = caret, group = false) {
   const f = ed.followLines(note.text, text, new Set(note.excluded), caret)
   const k = ed.keepOrder(f.text, f.caret)
   note.text = k.text
-  note.excluded = [...f.excluded]
+  const kept = k.text.split('\n')
+  // an emptied line starts afresh: what is typed there next counts in the total
+  note.excluded = [...f.excluded].filter(i => kept[i]?.trim())
   if (ta.value !== k.text) ta.value = k.text
   if (k.text !== text || ta.selectionStart !== k.caret) { caret = k.caret; end = caret }
   ta.setSelectionRange(caret, end)
@@ -397,7 +399,7 @@ function openSettings() {
       Object.assign(s, { [k]: k === 'decimals' || k === 'taxDecimals' ? Number(v) : v })
       change(k === 'lang')
     } }, ...options.map(([v, l]) => h('option', { value: v, selected: String(s[k]) === v }, l))))
-  const check = (k: 'fixed' | 'group' | 'vibrate', label: TKey) =>
+  const check = (k: 'fixed' | 'group' | 'vibrate' | 'popup', label: TKey) =>
     h('label', { class: 'set' }, t(label), h('input', { type: 'checkbox', id: 's-' + k, checked: s[k], onchange: (e: Event) => { s[k] = (e.target as HTMLInputElement).checked; change() } }))
   const file = h('input', { type: 'file', accept: '.json,application/json,text/plain', hidden: true, onchange: async () => {
     const f = file.files?.[0]
@@ -437,7 +439,7 @@ function openSettings() {
     select('lang', 'language', [['ar', 'العربية'], ['en', 'English']]),
     select('theme', 'theme', [['auto', t('auto')], ['light', t('light')], ['dark', t('dark')]]),
     select('size', 'fontSize', [['small', t('small')], ['medium', t('medium')], ['large', t('large')]]),
-    check('vibrate', 'vibrate'),
+    check('vibrate', 'vibrate'), check('popup', 'popup'),
     h('h3', {}, t('backup')), h('p', {}, t('backupHint')),
     h('div', { class: 'btns', style: 'margin-top:0' },
       !import.meta.env.VITE_PREVIEW && btn(t('download'), download, 'main'),
@@ -502,7 +504,73 @@ function copySelection() {
   const s = state()
   copy(ed.stripMarks(s.start !== s.end ? s.text.slice(s.start, s.end) : s.text.split('\n')[currentLine()]))
 }
-const today = () => { const d = new Date(), p = (n: number) => String(n).padStart(2, '0'); return `${p(d.getDate())}/${p(d.getMonth() + 1)}/${d.getFullYear()}` }
+/** Calendar: tapping a day puts it in the note. */
+function pickDate() {
+  const at = state()
+  const now = new Date(), p = (n: number) => String(n).padStart(2, '0')
+  let y = now.getFullYear(), m = now.getMonth()
+  const locale = store.settings.lang === 'ar' ? 'ar-LB-u-nu-latn' : 'en'
+  const name = h('h2', { 'aria-live': 'polite' }), grid = h('div', { class: 'cal' })
+  const draw = () => {
+    const first = new Date(y, m, 1)
+    y = first.getFullYear(); m = first.getMonth()
+    name.textContent = first.toLocaleDateString(locale, { month: 'long', year: 'numeric' })
+    grid.replaceChildren(
+      // 2023-01-01 was a Sunday
+      ...Array.from({ length: 7 }, (_, i) => h('small', {}, new Date(2023, 0, i + 1).toLocaleDateString(locale, { weekday: store.settings.lang === 'ar' ? 'narrow' : 'short' }))),
+      ...Array.from({ length: first.getDay() }, () => h('span')),
+      ...Array.from({ length: new Date(y, m + 1, 0).getDate() }, (_, i) => h('button', {
+        type: 'button', 'aria-current': y === now.getFullYear() && m === now.getMonth() && i + 1 === now.getDate() && 'date',
+        onclick: () => { d.close(); apply(ed.date(at, `${p(i + 1)}/${p(m + 1)}/${y}`)); ta.focus({ preventScroll: true }) },
+      }, String(i + 1))))
+  }
+  const go = (by: number) => () => { m += by; draw() }
+  const d = dialog([h('div', { class: 'month' }, h('button', { type: 'button', 'aria-label': t('prevMonth'), html: icon('left'), onclick: go(-1) }), name,
+    h('button', { type: 'button', 'aria-label': t('nextMonth'), html: icon('right'), onclick: go(1) })), grid,
+    h('div', { class: 'btns' }, btn(t('cancel'), () => d.close()))])
+  draw()
+}
+
+/** Small number pad for a function's value or a line number. `inline` is for people who would rather type in the note. */
+function askValue(heading: string, kind: 'one' | 'many' | 'line', done: (v: string) => void, inline: () => void) {
+  let v = ''
+  const at = state()
+  const shown = h('output', {})
+  const add = (s: string) => { v += s; buzz(); shown.textContent = v }
+  const back = () => { v = v.replace(/(, |.)$/u, ''); buzz(); shown.textContent = v }
+  const finish = (f: () => void) => { d.close(); ta.setSelectionRange(at.start, at.end); f(); ta.focus({ preventScroll: true }) }
+  const ok = () => finish(() => v.trim() ? done(v.replace(/[\s,]+$/, '')) : inline())
+  const keys = kind === 'line' ? ['7', '8', '9', '', '4', '5', '6', '', '1', '2', '3', '', '', '0'] : ['7', '8', '9', '-', '4', '5', '6', '+', '1', '2', '3', kind === 'many' ? ', ' : 'π', '0', '00', '.', '$']
+  const d = dialog([
+    h('h2', { style: 'text-align:center' }, h('bdi', { dir: kind === 'line' ? 'auto' : 'ltr' }, heading)),
+    h('div', { class: 'shown' }, shown, h('button', { type: 'button', 'aria-label': t('backspace'), html: icon('back'), onclick: back })),
+    h('div', { class: 'nums' }, ...keys.map(k => k ? h('button', { type: 'button', onclick: () => add(k) }, k === '-' ? '−' : k.trim()) : h('span'))),
+    h('div', { class: 'btns' }, btn(t('ok'), ok, 'main'), btn(t('inLine'), () => finish(inline)), btn(t('cancel'), () => finish(() => {}))),
+  ])
+  d.addEventListener('keydown', e => {
+    if (e.ctrlKey || e.metaKey) return
+    if (keys.includes(e.key)) add(e.key)
+    else if (e.key === ',' && kind === 'many') add(', ')
+    else if (e.key === 'Backspace') back()
+    else if (e.key === 'Enter' && !(e.target as Element).closest('.btns')) ok()
+    else return
+    e.preventDefault()
+  })
+}
+const MANY = /^(sum|avg|min|max|round|rup|rdown|rhup|ceil|floor|nPr|nCr)$/
+function callFunction(name: string) {
+  const inline = () => apply(name === '√' ? ed.insert(state(), '√') : ed.call(state(), name))
+  const s = state()
+  // With a selection, or right before a value, the value is already there
+  if (!store.settings.popup || s.start !== s.end || /^[\p{L}\p{N}.$(√]/u.test(s.text.slice(s.end))) { inline(); return }
+  askValue(name === '√' ? '√' : `${name}(${MANY.test(name) ? 'x, y' : 'x'})`, MANY.test(name) ? 'many' : 'one',
+    v => apply(ed.insert(state(), name !== '√' ? `${name}(${v})` : /^(\$?\d+|[\d.]+|π)$/.test(v) ? '√' + v : `√(${v})`)), inline)
+}
+function lineRef() {
+  const inline = () => apply(ed.insert(state(), '$'))
+  if (!store.settings.popup || /^\d/.test(ta.value.slice(ta.selectionEnd))) { inline(); return }
+  askValue(t('lineNo'), 'line', v => apply(ed.insert(state(), '$' + v)), inline)
+}
 
 const COMMAND: Record<Command, Act> = {
   enter: { icon: 'enter', aria: 'enter', run: () => apply(ed.enter(state())) },
@@ -514,7 +582,7 @@ const COMMAND: Record<Command, Act> = {
   left: { icon: 'left', aria: 'left', repeat: true, run: () => go('left') }, right: { icon: 'right', aria: 'right', repeat: true, run: () => go('right') },
   home: { icon: 'home', aria: 'home', run: () => go('home') }, end: { icon: 'end', aria: 'end', run: () => go('end') },
   selleft: { icon: 'selleft', aria: 'selleft', run: () => go('left', true) }, selright: { icon: 'selright', aria: 'selright', run: () => go('right', true) },
-  space: { icon: 'space', aria: 'space', run: () => apply(ed.insert(state(), ' ')) }, date: { icon: 'date', aria: 'date', run: () => apply(ed.insert(state(), today())) },
+  space: { icon: 'space', aria: 'space', run: () => apply(ed.insert(state(), ' ')) }, date: { icon: 'date', aria: 'date', run: pickDate },
   check: { icon: 'check', aria: 'check', run: () => apply(ed.checkbox(state())) },
   paren: { label: '( )', aria: 'paren', run: () => apply(ed.paren(state())) },
   subtotal: { label: 'ST', aria: 'subtotal', run: () => apply(ed.subtotal(state(), t('subtotalWord'))) },
@@ -527,7 +595,8 @@ function resolve(code: Code): Act | null {
   if (code[0] === 'o') return { label: ({ '*': '×', '/': '÷', '-': '−' } as Record<string, string>)[v] ?? v, run: () => apply(ed.operator(state(), v)) }
   if (code[0] === 't') {
     const label = v.trim()
-    if (v.length > 1 && v.endsWith('(')) return { label: v.slice(0, -1), run: () => apply(ed.call(state(), v.slice(0, -1))) }
+    if (v === '√' || (v.length > 1 && v.endsWith('('))) return { label: v.replace('(', ''), run: () => callFunction(v.replace('(', '')) }
+    if (v === '$') return { label, run: lineRef }
     if (v === ')') return { label, run: () => apply(ed.close(state())) }
     return { label, run: () => apply(ed.insert(state(), v), /^[\d.]+$/.test(v)) }
   }
@@ -550,8 +619,11 @@ function keyButton(codes: KeyDef, i: number, split: number) {
   const names = [main, up, down].map(a => a ? (a.aria ? t(a.aria) : a.label!) : '')
   const b = h('button', { class: 'key' + (i % 5 >= split ? ' o' : ''), type: 'button', 'aria-label': names[0], title: names.filter(Boolean).join(' · ') },
     face('i', up), face('b', main), face('i', down))
+  // While swiping, the key shows what it is about to type
+  const middle = b.querySelector('b')!
+  const showFace = (a: Act) => middle.replaceChildren(...face('b', a).childNodes)
   let y = 0, x = 0, dir = 0, active = false, sideways = false, timer = 0, repeated = false
-  const stop = () => { active = false; clearInterval(timer); clearTimeout(timer); b.classList.remove('on', 'up', 'dn') }
+  const stop = () => { active = false; clearInterval(timer); clearTimeout(timer); showFace(main); b.classList.remove('on', 'up', 'dn') }
   b.addEventListener('pointerdown', e => {
     if (e.button) return
     try { b.setPointerCapture(e.pointerId) } catch { /* pointer already gone */ }
@@ -563,9 +635,10 @@ function keyButton(codes: KeyDef, i: number, split: number) {
   })
   b.addEventListener('pointermove', e => {
     if (!active) return
-    const dy = e.clientY - y
+    const dy = e.clientY - y, was = dir
     sideways = Math.abs(e.clientX - x) > 18
     dir = Math.abs(dy) < 18 || Math.abs(dy) < Math.abs(e.clientX - x) ? 0 : dy < 0 && up ? -1 : dy > 0 && down ? 1 : 0
+    if (dir !== was) showFace(dir < 0 ? up! : dir > 0 ? down! : main)
     b.classList.toggle('up', dir < 0)
     b.classList.toggle('dn', dir > 0)
   })
@@ -590,11 +663,23 @@ const padName = (p: Keypad) => p.name || t((READY as readonly string[]).includes
 const isPageSwipe = (dx: number, dy: number) => enabled().length > 1 && Math.abs(dx) > 48 && Math.abs(dx) > Math.abs(dy) * 1.5
 let swipe: { id: number; x: number; y: number } | null = null
 pad.addEventListener('pointerdown', e => { swipe = { id: e.pointerId, x: e.clientX, y: e.clientY } })
-pad.addEventListener('pointercancel', () => { swipe = null })
+pad.addEventListener('pointercancel', () => { swipe = null; slide(0) })
+/** The keypad follows the finger, and resists where there is no further keypad. */
+function slide(dx: number) {
+  const page = pad.querySelector<HTMLElement>('#page')
+  if (page) page.style.transform = dx ? `translateX(${dx}px)` : ''
+}
+pad.addEventListener('pointermove', e => {
+  if (!swipe || e.pointerId !== swipe.id) return
+  const dx = e.clientX - swipe.x, list = enabled(), i = list.findIndex(p => p.id === padId)
+  const moving = list.length > 1 && Math.abs(dx) > 18 && Math.abs(dx) > Math.abs(e.clientY - swipe.y) * 1.5
+  slide(moving ? (list[i + (dx < 0 ? 1 : -1)] ? dx : dx / 5) : 0)
+})
 pad.addEventListener('pointerup', e => {
   const from = swipe
   if (from?.id !== e.pointerId) return // another finger, while typing with two thumbs
   swipe = null
+  slide(0)
   const dx = e.clientX - from.x, dy = e.clientY - from.y
   if (Math.hypot(dx, dy) < 10) {
     // Browsers drop the click of a tap that comes right after a swipe: supply it if it doesn't arrive
@@ -607,7 +692,7 @@ pad.addEventListener('pointerup', e => {
   }
   if (!isPageSwipe(dx, dy)) return
   const list = enabled(), i = list.findIndex(p => p.id === padId) + (e.clientX < from.x ? 1 : -1)
-  if (list[i]) { padId = list[i].id; renderPad() }
+  if (list[i]) { padId = list[i].id; renderPad(); pad.querySelector('#page')!.className = dx < 0 ? 'next' : 'prev' }
 })
 
 function renderPad() {

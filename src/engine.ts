@@ -204,6 +204,8 @@ function tokenize(s: string, from: number, names: Names): { tokens: Token[]; spa
     }
     const c = s[i]
     if (c === '√') { add({ t: 'fn', fn: 'sqrt' }, i + 1, 'fn'); continue }
+    // a comma after words belongs to the words: "ok, done 47 × 5"
+    if (c === ',' && !inCall && (gap || !tokens.length)) { text(i + 1); continue }
     if ('+-*/^%!(),='.includes(c)) {
       if (c === '(') parens.push(tokens.at(-1)?.t === 'fn')
       if (c === ')') parens.pop()

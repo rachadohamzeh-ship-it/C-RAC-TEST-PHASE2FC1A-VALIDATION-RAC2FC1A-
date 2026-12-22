@@ -41,7 +41,7 @@ export const readyKeypads = (): Keypad[] => [
     k('t:sin(', 't:asin(', 't:sinh('), k('t:cos(', 't:acos(', 't:cosh('), k('t:tan(', 't:atan(', 't:tanh('), BACK, ENTER,
     k('t:log(', 't:log2(', 't:ln('), k('t:exp('), k('t: mod '), k('t:('), k('t:)'),
     k('t:round(', 't:rhup('), k('t:ceil(', 't:rup('), k('t:floor(', 't:rdown('), k('t:!', 't:nPr(', 't:nCr('), k('t:^', 't:^2', 't:^3'),
-    k('t:abs('), k('t:√(', 't:cbrt('), k('t:π'), LEFT, RIGHT,
+    k('t:abs('), k('t:√', 't:cbrt('), k('t:π'), LEFT, RIGHT,
   ] },
   { id: 'units', name: '', kind: 'units', on: false, split: 0, keys: [] },
   { id: 'ext', name: '', kind: 'ext', on: false, split: 0, keys: [] },
@@ -51,7 +51,7 @@ export const readyKeypads = (): Keypad[] => [
 export const TEXT_CHOICES = {
   numbers: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', '00', '000', '.'].map(x => 't:' + x),
   symbols: ['o:+', 'o:-', 'o:*', 'o:/', 't:%', 't:^', 't:^2', 't:^3', 't:!', 't:(', 't:)', 't:, ', 't: = ', 't: mod ', 't:$', 't:Ans', 't:@ ', 't:: ', 't: ; '],
-  functions: ['sum', 'avg', 'min', 'max', 'round', 'rup', 'rdown', 'rhup', 'ceil', 'floor', 'abs', '√', 'cbrt', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh', 'log', 'log2', 'ln', 'exp', 'nPr', 'nCr', 'lkm_kml'].map(x => `t:${x}(`).concat('t:π'),
+  functions: ['sum', 'avg', 'min', 'max', 'round', 'rup', 'rdown', 'rhup', 'ceil', 'floor', 'abs', '√', 'cbrt', 'sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'sinh', 'cosh', 'tanh', 'log', 'log2', 'ln', 'exp', 'nPr', 'nCr', 'lkm_kml'].map(x => `t:${x}(`).map(c => c === 't:√(' ? 't:√' : c).concat('t:π'),
 }
 
 const isCode = (c: unknown): c is Code => c === null || (typeof c === 'string' && (/^[tox]:[^]+$/.test(c) || (COMMANDS as readonly string[]).includes(c.replace(/^c:/, '')) && c.startsWith('c:')))

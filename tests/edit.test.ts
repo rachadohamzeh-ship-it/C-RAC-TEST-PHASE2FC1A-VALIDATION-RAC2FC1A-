@@ -25,7 +25,7 @@ test('backspace', () => {
 })
 test('lines', () => {
   expect(show(deleteLine(at('1\n2|\n3')))).toBe('1\n|3')
-  expect(show(deleteLine(at('1\n2|')))).toBe('1|')
+  expect(show(deleteLine(at('1\n2|')))).toBe('1\n|')
   expect(show(deleteLine(at('1|')))).toBe('|')
   expect(show(subtotal(at('5|'), 'ST'))).toBe('5\nST\n|')
   expect(show(subtotal(at('5\n|'), 'ST'))).toBe('5\nST\n|')
@@ -64,4 +64,9 @@ test('functions are typed with both brackets', async () => {
   expect(marked(ed.enter(cursor('lkm_kml(20|)\n7')))).toBe('lkm_kml(20)\n|\n7')
   expect(marked(ed.enter(cursor('1|2')))).toBe('1\n|2')
   expect(marked(ed.backspace(cursor('2 + sqrt(|)'), ['sqrt(']))).toBe('2 + |')
+})
+test('a date starts the line as its label', async () => {
+  const ed = await import('../src/edit')
+  expect(ed.date(cursor('|'), '22/12/2026').text).toBe('22/12/2026: ')
+  expect(ed.date(cursor('rent |'), '22/12/2026').text).toBe('rent 22/12/2026')
 })

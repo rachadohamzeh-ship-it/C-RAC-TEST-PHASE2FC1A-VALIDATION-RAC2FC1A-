@@ -83,3 +83,10 @@ test('bankers rounding', () => {
 
 test.each([['lkm_kml()', ''], ['lkm_kml())', ''], ['lkm_kml)', ''], ['5 * 8lkm_kml(100)', '40'], ['5 * (3 + )', '15'], ['max(1, )', '1'],
   ['lkm_kml(270)', '0.37'], ['lkm_kml(190)', '0.526'], ['lkm_kml(4)', '25'], ['5 * ', '5']])('screen recording: %s → %s', (a, b) => expect(one(a)).toBe(b))
+test('second screen recording', () => {
+  expect(calc('10 *2\nlog(10)\ncos(30)\n√25\n\nok, done 47×5\n\n$4 * $4\n22/12/2026: 26')).toEqual({ rows: ['20', '1', '0.154', '5', '', '235', '', '25', '26'], total: '312.154' })
+  expect(one('ok, done. 47×5')).toBe('235')
+  expect(one('round(3.14159, 2)')).toBe('3.14')
+  expect(one('cos(30)√25')).toBe('0.771')
+  expect(calc('10 *2\nSubtotal').rows).toEqual(['20', '20'])
+})

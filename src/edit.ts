@@ -98,6 +98,9 @@ export function call(e: Edit, name: string): Edit {
   return { ...r, start: r.start - 1, end: r.end - 1 }
 }
 
+/** A date at the start of a line becomes its label: "22/12/2026: " */
+export const date = (e: Edit, d: string): Edit => splice(e, !before(e).trim() && !after(e).includes(':') ? d + ': ' : d)
+
 /** ")" steps over a bracket that is already there. */
 export function close(e: Edit): Edit {
   const line = before(e) + after(e)
@@ -133,10 +136,11 @@ export function backspace(e: Edit, names: string[]): Edit {
   return splice(e, '', e.start - n)
 }
 
+/** The cursor stays at the start of the same line, so the last line is emptied rather than removed. */
 export function deleteLine(e: Edit): Edit {
   const s = lineStart(e), end = lineEnd(e)
   if (end < e.text.length) return { ...splice(e, '', s, end + 1), start: s, end: s }
-  return splice(e, '', Math.max(0, s - 1), end)
+  return splice(e, '', s, end)
 }
 
 export function subtotal(e: Edit, word: string): Edit {
