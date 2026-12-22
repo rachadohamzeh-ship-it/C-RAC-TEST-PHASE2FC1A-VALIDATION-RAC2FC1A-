@@ -204,8 +204,12 @@ document.addEventListener('selectionchange', () => { if (document.activeElement 
 function reveal() { rowsEl.children[currentLine()]?.scrollIntoView({ block: 'nearest' }) }
 
 // ---------- rendering ----------
-/** Shrinks a number until all its digits fit: a cut-off result would be a wrong result. */
-const fitText = (s: string, room: number, size: number) => `font-size:${Math.min(size, room / (s.length * .64)).toFixed(1)}px`
+/**
+ * Shrinks a number until all its digits fit: a cut-off result would be a wrong result.
+ * `size` is the size it inherits. The answer is in em because a phone set to larger text enlarges every px size,
+ * and `size` was already enlarged.
+ */
+const fitText = (s: string, room: number, size: number) => `font-size:${Math.min(1, room / (s.length * .64 * size)).toFixed(3)}em`
 function render() {
   const lines = note.text.split('\n')
   result = compute(note)
@@ -231,7 +235,7 @@ function render() {
   title.replaceChildren(h('bdi', {}, titleOf(note)))
   title.setAttribute('aria-label', `${t('rename')}: ${titleOf(note)}`)
   const total = format(result.total, store.settings)
-  totalEl.replaceChildren(h('small', {}, t('total')), h('b', { style: fitText(total, bar.clientWidth - 180, 24) }, total))
+  totalEl.replaceChildren(h('small', {}, t('total')), h('b', { style: fitText(total, bar.clientWidth - 180, parseFloat(getComputedStyle(totalEl).fontSize)) }, total))
   track()
 }
 

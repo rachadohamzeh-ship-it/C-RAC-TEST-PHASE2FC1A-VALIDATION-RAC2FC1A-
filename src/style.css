@@ -20,12 +20,13 @@ header .title{flex:1;width:auto;display:block;text-align:start;font-weight:700;f
 #sheet{position:relative;min-height:100%}
 .row{display:grid;grid-template-columns:var(--num) minmax(0,1fr) var(--res)}
 .row.cur{background:linear-gradient(to right,transparent var(--num),var(--cur) var(--num))}
-.row>button{align-self:stretch;overflow:hidden;white-space:nowrap}
-.row .n{color:var(--soft);font-size:.72em;text-align:end;padding-inline-end:8px;line-height:calc(var(--fs)*1.5);align-self:start}
+/* The typed text alone sets a row's height. Anything else would move the rows away from the cursor. */
+.row>.n,.row>.r{align-self:stretch;overflow:hidden;white-space:nowrap;contain:size}
+.row .n{color:var(--soft);font-size:.72em;display:flex;justify-content:flex-end;align-items:flex-start;padding-inline-end:8px;line-height:calc(1.5/.72)}
 .row .r{text-align:var(--align,right);padding:0 12px 0 8px;text-overflow:ellipsis;font-weight:600;border-inline-start:1px solid var(--line)}
 .row .r.err{color:var(--bad)}.row .r.out{color:var(--soft);text-decoration:line-through;font-weight:400}
 .row .r.mid{color:var(--soft);font-weight:400}.row.skip .c{opacity:.7}.box{color:var(--ink)}
-.row.sub{border-top:2px solid var(--ink)}.row.sub .c{font-weight:400}
+.row.sub{box-shadow:inset 0 2px var(--ink)}.row.sub .c{font-weight:400}
 .c,#ta{white-space:pre-wrap;overflow-wrap:break-word;word-break:normal;padding:0 6px;letter-spacing:0;text-align:left;direction:ltr;tab-size:4}
 .c{min-height:1.5em}
 #ta{position:absolute;top:0;bottom:0;left:var(--num);width:calc(100% - var(--num) - var(--res));height:100%;margin:0;border:0;border-radius:0;outline:0;resize:none;overflow:hidden;background:none;color:transparent;caret-color:var(--ink);font-size:inherit;line-height:inherit;font-variant-numeric:inherit;appearance:none}
@@ -34,7 +35,7 @@ header .title{flex:1;width:auto;display:block;text-align:start;font-weight:700;f
 #bar{display:flex;align-items:center;flex:none;height:54px;direction:ltr;border-top:2px solid var(--ink);background:var(--bg)}
 #bar button{height:100%;min-width:52px;padding:0 10px;font-weight:700;display:grid;place-items:center;color:var(--soft)}
 #bar button[aria-pressed=true]{color:var(--ink);box-shadow:inset 0 -4px #ffd400}
-#bar #total{flex:1;display:flex;flex-direction:column;align-items:flex-end;justify-content:center;padding:0 12px 0 4px;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
+#bar #total{flex:1;display:flex;flex-direction:column;align-items:flex-end;justify-content:center;padding:0 12px 0 4px;font-size:24px;color:var(--ink);font-variant-numeric:tabular-nums;white-space:nowrap}
 #total small{font-size:13px;line-height:1.2;font-weight:400;color:var(--soft)}#total b{line-height:1.15}
 #pad{flex:none;height:min(46%,400px);display:flex;flex-direction:column;direction:ltr;user-select:none;-webkit-user-select:none;background:var(--line)}
 #pad{overflow:hidden}#page{flex:1;min-height:0}
