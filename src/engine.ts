@@ -1,6 +1,7 @@
 // Calculation engine: turns the lines of a note into results. No DOM access.
 import Decimal from 'decimal.js'
 import type { Rates } from './rates'
+import { namedUnit, nameFor, type Named } from './amounts'
 import { cityTime } from './cities'
 import { AGE, BARE, BASES, CENTS, CLOCK, CLOCK_PAIRS, CLOCK_SHORT, CURRENCIES, CURRENCY_PAIRS, DURING, EVERY, FRACTIONS, HALF_DAY, HOW_MUCH, INTO, LEFT_OVER, LISTS, MEASURE_PAIRS, MEASURES, MONTHS, NUMBERS, OF, ON, OPERATORS, PAIRS, PARTS, PER, PERCENT, PERIODS, plain, SCALES, SHORT_SCALES, SHY, SPAN, TEMPERATURES, THREE, TILL, TODAY, UNITS, UNKNOWN, WORK, type Unit } from './words'
 
@@ -10,7 +11,7 @@ export type Num = Decimal
 export type Rounding = 'half' | 'down' | 'up' | 'even'
 export type Angle = 'rad' | 'deg'
 export interface Format { decimals: number; rounding: Rounding; fixed: boolean; group: boolean }
-export type ErrorCode = 'syntax' | 'ref' | 'cycle' | 'math' | 'many' | 'none' | 'any' | 'lost' | 'rate' | 'mixed'
+export type ErrorCode = 'syntax' | 'ref' | 'cycle' | 'math' | 'many' | 'none' | 'any' | 'lost' | 'rate' | 'mixed' | 'unit'
 export type SpanKind = 'num' | 'op' | 'ref' | 'name' | 'fn' | 'text' | 'comment' | 'subtotal' | 'box'
 export interface Span { start: number; end: number; kind: SpanKind }
 /** Saturday and Sunday; 0 is Sunday */
@@ -1624,7 +1625,89 @@ function ageOn(s: string, from: number, now: number, names: Names): { n: number;
   const first = parts.find(([n]) => n) ?? parts[2]
   return { n: first[0], unit: first[1], detail: [parts.filter(([n]) => n).map(x => x.join(' ')).join(arabic ? ' و' : ', ') || first.join(' ')] }
 }
-/** "50 هي 25% من كم", "30 كم بالمئة من 120", "إذا 10 ب 20 فكم 50": two known amounts and a question. */
+/** "7 أيام كم ساعة", "كم يوم في السنة", "how many hours in 7 days". `value` is null when the two can't be compared. */
+function howMany(s: string, from: number, names: Names): { value: Num | null; unit: string; detail: string[]; spans: Span[] } | null {
+  const line = s.slice(from), ask = /(?:^|\s)(كم|قديش|how\s+many|how\s+much)(?=\s)/iu
+  // "20 كم" is kilometres
+  let q: RegExpExecArray | null = null
+  for (const m of line.matchAll(new RegExp(ask, 'giu'))) if (!/\d\s*$/.test(line.slice(0, m.index))) q = m as RegExpExecArray
+  if (!q) return null
+  const start = q.index + q[0].length, clean = (x: string) => x.replace(/[?؟!.\s]+$/, '')
+  const words = (x: string) => clean(x).trim().split(/\s+/).filter(Boolean)
+  const after = words(line.slice(start)), first = after[0] ?? ''
+  if (!after.length || !/^\p{L}/u.test(first)) return null
+  const wanted = /^ال/.test(first) ? null : namedUnit(after), behind = wanted ? after.slice(wanted.used) : []
+  let text: string, base: number
+  if (wanted && behind.length && /^(?:في|بال|ب|in|are|is)/iu.test(behind[0])) {
+    // "كم ساعة في 7 أيام"
+    if (line.slice(0, q.index).trim()) return null
+    const m = /\s(?:في|بـ?|(?:are\s+(?:there\s+)?)?in)(?=\s|ال|\d)\s*/iu.exec(line.slice(start))
+    if (!m) return null
+    base = start + m.index + m[0].length; text = line.slice(base)
+  } else {
+    if (behind.length && !/^(?:فيها|فيه|فيهم|بيطلع|بيطلعوا|يعني|هي|هو)$/.test(behind.join(' '))) return null
+    base = 0; text = line.slice(0, q.index)
+  }
+  // The known side: "7 أيام", "يومين و3 ساعات", "السنة"
+  const amounts: { n: Num; unit: Named }[] = [], spans: Span[] = []
+  const lead = /^\s*(?:(?:في|بـ?|إذا|اذا|if|in|=)\s+|ب(?=\d))?(?:(?:an?|one|the)\s+)?/iu.exec(text)![0].length
+  const t = text.slice(0, clean(text).length)
+  let i = skip(t, lead), numbered = false
+  while (i < t.length) {
+    if (amounts.length) {
+      const and = /^(?:\+|,|و|and\s)\s*/iu.exec(t.slice(i))
+      if (!and) break
+      i += and[0].length
+    }
+    const m = exec(NUM_GROUPED, t, i) ?? exec(NUM, t, i), part = m ? null : fractionAt(t, i, names), said = m || part ? null : numberAt(t, i, names)
+    let n = new D(1), end = i
+    if (m) { const scale = scaleAt(t, i + m[0].length, names); n = number(m[0]).mul(scale?.by ?? 1); end = scale?.end ?? i + m[0].length } else if (part) { n = new D(part.f[0]).div(part.f[1]); end = part.end } else if (said) { n = new D(said.value); end = said.end }
+    if (m || said) { const half = andFraction(t, end, names); if (half) { n = n.add(half.by); end = half.end } }
+    if (m || part || said) { numbered = true; spans.push({ start: from + base + i, end: from + base + end, kind: 'num' }) }
+    end = skip(t, end)
+    const pieces = [...t.slice(end).matchAll(/\S+/g)], unit = namedUnit(pieces.slice(0, 3).map(x => x[0]))
+    if (!unit) { if (!amounts.length || m || part || said) amounts.length = 0; break }
+    const last = pieces[unit.used - 1]
+    end += last.index + last[0].length
+    if (unit.two) n = n.mul(2)
+    const half = m || part || said ? andFraction(t, end, names) : andFraction(t, end, names)
+    if (half) { n = n.add(half.by); end = half.end }
+    amounts.push({ n, unit: unit.unit })
+    i = skip(t, end)
+  }
+  const rest = t.slice(i).trim(), filler = /^(?:فيها|فيه|فيهم|بيطلعوا|بيطلع|يعني|هي|هو|هم|تساوي|يساوي|بتساوي|بيساوي|=|:|are|is)?$/iu
+  spans.push({ start: from + q.index + q[0].search(/\S/), end: from + start, kind: 'op' })
+  spans.sort((a, b) => a.start - b.start)
+  const none = { value: null, unit: '', detail: [], spans }
+  if (!amounts.length || !filler.test(rest)) {
+    // "80 فولت كم واط": a question with one amount that has no answer here is better than a wrong number
+    return /^\s*\d[\d.,]*\s+\p{L}+\s+$/u.test(text + ' ') && base === 0 && after.length === 1 && (wanted || !NOT_UNITS.test(first)) && !currencyAt(first, 0, names) ? none : null
+  }
+  if (!wanted) return numbered && base === 0 && after.length === 1 && !NOT_UNITS.test(first) && !currencyAt(first, 0, names) ? none : null
+  const to = wanted.unit, value = amounts.reduce<Num | null>((sum, { n, unit }) => {
+    const v = into(n, unit, to)
+    return sum && v ? sum.add(v) : null
+  }, new D(0))
+  if (!value) return none
+  const v = tidy(value), arabic = /[\u0600-\u06ff]/.test(first), detail: string[] = [], has = (id: string) => to.id === id || amounts.some(a => a.unit.id === id)
+  if (arabic && amounts.some(a => a.unit.id === 'سنة') && !has('شهر')) detail.push('السنة 365 يومًا، والكبيسة 366.')
+  if (arabic && has('شهر') && !has('سنة')) detail.push('الشهر محسوب 30 يومًا.')
+  if (arabic && has('سنة_قمرية')) detail.push('السنة القمرية 354 يومًا، أو 355 في الكبيسة.')
+  if (to.kind === 'data' && [to, ...amounts.map(a => a.unit)].some(u => Number(u.size) >= 1024)) detail.push(arabic ? 'الكيلو هنا 1024. بعض الشركات تحسبه 1000.' : 'Kilo is 1024 here. Some companies count 1000.')
+  return { value: v, unit: nameFor(v.toNumber(), after.slice(0, wanted.used).join(' ')), detail, spans }
+}
+/** Words behind "كم" that don't ask for a unit */
+const NOT_UNITS = /^(?:ال|بال|لل|باقي|بقي|بقى|بيبقى|ضل|سعر|ثمن|حق|مرة|بالم|في|من|صار|صاروا|يعني|نسبة|شخص|واحد|بيطلع|بيصير|المجموع|مجموع|كان|is|are|left)/iu
+function into(n: Num, a: Named, b: Named): Num | null {
+  if (a.kind === 'celsius' && b.kind === 'fahrenheit') return n.mul(9).div(5).add(32)
+  if (a.kind === 'fahrenheit' && b.kind === 'celsius') return n.sub(32).mul(5).div(9)
+  if (a.kind !== b.kind) return null
+  const months = (u: Named) => ({ شهر: 1, سنة: 12, عقد: 120, قرن: 1200 } as Record<string, number>)[u.id], x = months(a), y = months(b)
+  if (x && y) return n.mul(x).div(y)
+  const [p, q] = a.size.split('/'), [r, t] = b.size.split('/')
+  return n.mul(p).mul(t ?? 1).div(new D(q ?? 1).mul(r))
+}
+/** "50 هي 25% من كم\", "30 كم بالمئة من 120", "إذا 10 ب 20 فكم 50": two known amounts and a question. */
 function relation(s: string, from: number): { tokens: Token[]; spans: Span[] } | null {
   const line = s.slice(from).replace(/[\s?؟.]+$/, ''), start = from
   if (!/كم|قديش|what|بشو|how much/i.test(line)) return null
@@ -1664,7 +1747,7 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
   const active = new Set<Compiled>(), calls = { n: 0 }
 
   names.weekend = weekend
-  const asides: (Num | undefined)[] = []
+  const asides: (Num | undefined)[] = [], unanswered = new Set<number>()
   const parsed: Token[][] = []
   const equations: ({ name: string; left: Token[]; right: Token[]; key: string | null } | undefined)[] = []
   const rows: Row[] = lines.map((raw, i) => {
@@ -1726,6 +1809,15 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         asides[i] = new D(city ? city.seconds : age!.n)
         row.spans.push({ start: from, end: s.length, kind: 'text' })
         if (cut >= 0) row.spans.push({ start: cut, end: raw.length, kind: 'comment' })
+        parsed.push([])
+        return row
+      }
+      const many = howMany(s, from, names)
+      if (many) {
+        row.aside = true
+        row.spans.push(...many.spans)
+        if (cut >= 0) row.spans.push({ start: cut, end: raw.length, kind: 'comment' })
+        if (many.value) { asides[i] = many.value; row.currency = many.unit; row.detail = many.detail } else unanswered.add(i)
         parsed.push([])
         return row
       }
@@ -1847,7 +1939,8 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         row.solution = { name, ...found }
         row.value = found.roots[0]
         row.kind = 'roots'
-      } else if (asides[i]) row.value = asides[i]!
+      } else if (unanswered.has(i)) throw new CalcError('unit')
+      else if (asides[i]) row.value = asides[i]!
       else if (parsed[i].length) {
         const x = evaluate(parsed[i], { weekend, rated, lookup, range, ans: ansFor(i), angle, rates, active, calls })
         money[i] = { cur: x.cur, weak: x.weak, shown: x.shown, pct: x.pct }

@@ -51,6 +51,10 @@ export function cityTime(line: string, clock: number, home?: string): CityTime |
   if (!/\p{L}/u.test(line)) return null
   const s = plain(line).replace(/[?؟!.]+\s*$/, '').replace(/\s+/g, ' ').trim()
   const minute = Math.floor(clock / 6e4) * 6e4, name = (x: string) => line.match(new RegExp(x.split('').join('[\\u064b-\\u0652]*'), 'iu'))?.[0] ?? x
+  if (/^(?:(?:كم|قديش) الساعه(?: الان| هلق)?|الساعه (?:الان|هلق)|what time is it(?: now)?)$/.test(s)) {
+    const wall = minute + offset(minute, home)
+    return { seconds: (wall % 864e5) / 1000, detail: [], live: true }
+  }
   let m = NOW.exec(s)
   if (m) {
     const c = find(m[1])

@@ -45,7 +45,7 @@ const showValue = (r: Row, f = formatOf(r)) => {
   if (r.currency) return n + ' ' + r.currency
   return r.kind !== 'days' ? n : `${n} ${t(days === 1 ? 'day' : last >= 3 && last <= 10 ? 'days' : last > 10 ? 'days11' : 'days100')}`
 }
-const isRounded = (r: Row) => !!r.value && !r.error && !r.aside && !r.base && (r.solution ? r.solution.roots.some(x => isRoundedBy(x, formatOf(r))) : r.kind === null && isRoundedBy(r.value, formatOf(r)))
+const isRounded = (r: Row) => !!r.value && !r.error && !r.base && (r.solution ? r.solution.roots.some(x => isRoundedBy(x, formatOf(r))) : r.kind === null && isRoundedBy(r.value, formatOf(r)))
 const totalFormat = (r: Result) => places(r.total, r.money)
 const totalRounded = (r: Result) => !r.mixed && !r.time && isRoundedBy(r.total, totalFormat(r))
 /** The same in text that leaves the app */
