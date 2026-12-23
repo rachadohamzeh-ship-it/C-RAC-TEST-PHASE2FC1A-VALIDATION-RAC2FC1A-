@@ -37,12 +37,15 @@ const compute = (n: Pick<Note, 'text' | 'excluded'>) => computeLines(n.text.spli
 /** A line's result as shown: a number, a date, a time or a number of days */
 const places = (v: Row['value'], currency: string | null, loose = false): Format =>
   v && currency && store.settings.money ? { ...store.settings, decimals: moneyPlaces(v, currency, loose, store.settings.decimals) } : store.settings
-const formatOf = (r: Row) => places(r.value, r.money, r.loose)
+/** Prices per unit are only of use with enough digits to tell them apart */
+const offerFormat = (v: Num): Format => ({ ...store.settings, decimals: v.gte(1000) ? 0 : v.gte(1) ? 2 : v.gte(.1) ? 3 : 4 })
+const formatOf = (r: Row) => r.offer && r.value ? offerFormat(r.value) : places(r.value, r.money, r.loose)
 const showValue = (r: Row, f = formatOf(r)) => {
   if (r.value && r.kind === 'time') return formatTime(r.value)
   if (r.value && r.base && r.base !== 10) return formatBase(r.value, r.base)
   if (r.solution) return `${r.solution.name} = ` + r.solution.roots.slice(0, 2).map(x => format(x, f)).join(' , ') + (r.solution.roots.length > 2 ? ' …' : '')
   if (!r.value || r.kind === 'date') return r.value ? formatDate(r.value) : ''
+  if (r.offer) return `${format(r.value, f)} / ${r.offer.unit}`
   const n = format(r.value, f), days = r.value.abs().toNumber(), last = days % 100
   if (r.currency) return n + ' ' + r.currency
   return r.kind !== 'days' ? n : `${n} ${t(days === 1 ? 'day' : last >= 3 && last <= 10 ? 'days' : last > 10 ? 'days11' : 'days100')}`
@@ -55,6 +58,20 @@ const written = (r: Row) => (isRounded(r) ? '≈ ' : '') + showValue(r)
 const showTotalOf = (r: Result, group = store.settings.group) => r.mixed ? '؟' : r.time ? formatTime(r.total) : format(r.total, { ...totalFormat(r), group }) + (r.currency ? ' ' + r.currency : '')
 const writtenTotal = (r: Result) => (totalRounded(r) ? '≈ ' : '') + showTotalOf(r)
 const about = () => h('span', { class: 'about', title: t('rounded') }, '≈')
+const unitDir = (r: Row) => /[\u0600-\u06ff]/.test(r.offer!.unit) ? 'rtl' : 'ltr'
+const showOffer = (r: Row) => showValue(r).replace(' / ', `${r.offer!.cur ? ' ' + r.offer!.cur : ''} / `)
+const isBest = (r: Row) => !!r.offer?.over?.isZero()
+const percent = (v: Num) => format(v.mul(100), { decimals: v.lt(.1) ? 1 : 0, rounding: 'half', fixed: false, group: true })
+/** The comparison to show in place of an empty total: the one at the cursor, else the last */
+function comparison(r: Result): { best: number; next: Num | null } | null {
+  if (r.count || r.mixed) return null
+  const at = note.text.slice(0, ta.selectionStart ?? 0).split('\n').length - 1, here = r.rows[at]?.offer?.group ?? [], rows = here.length > 1 ? here : [...r.rows].reverse().find(x => x.offer && x.offer.group.length > 1)?.offer!.group
+  return rows ? bestOf(r, rows) : null
+}
+function bestOf(r: Result, rows: number[]) {
+  const sorted = [...rows].sort((a, b) => r.rows[a].offer!.over!.cmp(r.rows[b].offer!.over!)), next = r.rows[sorted[1]].offer!.over!
+  return { best: sorted[0], next: next.isZero() ? null : next.div(next.add(1)) }
+}
 /** A line's result for copying: no thousands separators, no unit */
 const copyValue = (r: Row) => r.kind === 'date' ? formatDate(r.value!) : r.kind === 'time' ? formatTime(r.value!) : r.base && r.base !== 10 ? formatBase(r.value!, r.base) : r.solution ? r.solution.roots.map(x => format(x, { ...store.settings, group: false })).join(' , ') : format(r.value!, { ...formatOf(r), group: false })
 
@@ -93,7 +110,7 @@ function applySettings() {
   if (note) layout()
   document.title = t('app')
   ta.setAttribute('aria-label', t('editor'))
-  header.replaceChildren(iconBtn('menu', 'menu', openMenu), title, iconBtn('plus', 'newNote', () => { openNote(createNote('', '', store.folderOf(note)?.id)); ta.focus() }), iconBtn('gear', 'settings', openSettings))
+  header.replaceChildren(iconBtn('menu', 'menu', openMenu), title, iconBtn('plus', 'newNote', () => { openNote(createNote('', '', store.folderOf(note)?.id)); ta.focus() }), iconBtn('scales', 'compare', openCompare), iconBtn('gear', 'settings', openSettings))
   renderBar()
   renderPad()
   if (note) render()
@@ -263,7 +280,7 @@ function render() {
     const r = result.rows[i]
     if (r.rated.length) rated = true
     const shown = r.error ? '؟' : showValue(r), near = isRounded(r)
-    const key = JSON.stringify([line, shown, near, r.spans, r.error, r.subtotal, r.skipped, r.intermediate, r.excluded, fs, room, store.settings.lang])
+    const key = JSON.stringify([line, shown, near, r.spans, r.error, r.subtotal, r.skipped, r.intermediate, r.excluded, isBest(r), fs, room, store.settings.lang])
     // Only lines that changed are drawn again
     if (old[i]?.key === key) return old[i]
     const c = h('div', { class: 'c', 'aria-hidden': 'true' })
@@ -277,7 +294,7 @@ function render() {
     const el = h('div', { class: 'row' + (r.subtotal ? ' sub' : '') + (r.skipped ? ' skip' : '') },
       h('button', { class: 'n', tabindex: '-1', 'aria-label': t('insertRef', '$' + (i + 1)), onclick: () => { apply(ed.insert(state(), '$' + (i + 1))); ta.focus({ preventScroll: true }) } }, String(i + 1)),
       c,
-      shown ? h('button', { style: fitText(near ? '≈ ' + shown : shown, room, fs), class: 'r' + (r.error ? ' err' : r.intermediate ? ' mid' : r.excluded && !r.subtotal ? ' out' : ''), 'data-i': i }, ...(near ? [about()] : []), shown) : h('div', { class: 'r' }))
+      shown ? h('button', { style: fitText(near ? '≈ ' + shown : shown, room, fs), class: 'r' + (r.error ? ' err' : isBest(r) ? ' best' : r.intermediate ? ' mid' : r.excluded && !r.subtotal ? ' out' : ''), 'data-i': i }, ...(near ? [about()] : []), r.offer ? h('bdi', { dir: 'auto' }, shown) : shown) : h('div', { class: 'r' }))
     return { key, el }
   })
   drawn.forEach((x, i) => { const at = rowsEl.children[i]; if (at !== x.el) { if (at) at.replaceWith(x.el); else rowsEl.append(x.el) } })
@@ -287,7 +304,9 @@ function render() {
   title.replaceChildren(h('bdi', {}, titleOf(note)))
   title.setAttribute('aria-label', `${t('rename')}: ${titleOf(note)}`)
   const total = showTotalOf(result)
-  totalEl.replaceChildren(h('small', {}, t('total')), h('b', { style: fitText(total, bar.clientWidth - 180, parseFloat(getComputedStyle(totalEl).fontSize)) }, ...(totalRounded(result) ? [about()] : []), total))
+  const deal = comparison(result)
+  if (deal) totalEl.replaceChildren(h('small', {}, t('cheapest') + (deal.next ? ' · ' + t('saves', percent(deal.next)) : '')), h('b', { class: 'best' }, t('cheapestLine', deal.best + 1)))
+  else totalEl.replaceChildren(h('small', {}, t('total')), h('b', { style: fitText(total, bar.clientWidth - 180, parseFloat(getComputedStyle(totalEl).fontSize)) }, ...(totalRounded(result) ? [about()] : []), total))
   track()
   if ((rated || result.rated.length) && !reminded && oldRates([...result.rated, ...result.rows.flatMap(r => r.rated)])) { reminded = true; toast(t('oldRates', quotesDay())) }
 }
@@ -360,9 +379,13 @@ function showResult(i: number) {
   const shown = showValue(r), full = r.value.toString(), fraction = asFraction(r.value)
   const d = dialog([
     head(t('result', i + 1)),
-    h('div', { class: 'big' }, shown),
+    h('div', { class: 'big' }, r.offer ? h('bdi', { dir: unitDir(r) }, showOffer(r)) : shown),
     ...(r.read ? [h('p', {}, t('understood') + ' ', h('bdi', { dir: 'ltr' }, ordered(r.read)))] : []),
     ...r.detail.map(x => h('p', {}, x)),
+    ...(r.offer && r.offer.group.length > 1 ? [...r.offer.group].sort((a, b) => result.rows[a].offer!.over!.cmp(result.rows[b].offer!.over!)).map(j => {
+      const x = result.rows[j]
+      return h('div', { class: 'set offer' + (isBest(x) ? ' best' : '') }, h('bdi', { dir: 'auto' }, note.text.split('\n')[j]), h('b', { dir: unitDir(x) }, (isRounded(x) ? '≈ ' : '') + showOffer(x)), h('small', {}, isBest(x) ? t('cheapest') : t('dearer', percent(x.offer!.over!))))
+    }) : []),
     ...(r.solution && r.solution.roots.length > 1 ? r.solution.roots.map(x => h('div', { class: 'set' }, h('span', { dir: 'ltr' }, r.solution!.name), h('b', { dir: 'ltr' }, format(x, store.settings)))) : []),
     ...(r.solution?.more ? [h('p', {}, t('moreRoots'))] : []),
     ...(r.digital && r.value.isInteger() ? [['Decimal', 10], ['Binary', 2], ['Hexadecimal', 16]].map(([name, base]) => h('div', { class: 'set' }, h('span', {}, name as string), h('b', { dir: 'ltr', style: 'overflow-wrap:anywhere' }, formatBase(r.value!, base as number)))) : []),
@@ -396,6 +419,8 @@ function toggle(i: number) {
   persist(); render()
 }
 function showTotal() {
+  const deal = comparison(result)
+  if (deal) { showResult(deal.best); return }
   if (result.mixed) { toast(t('e_mixed')); return }
   const avg = result.count ? result.total.div(result.count) : result.total
   const d = dialog([
@@ -554,6 +579,76 @@ function openTemplates(insert = false, folder = store.folderOf(note)?.id ?? '') 
   const d = dialog([head(t('templates')), hint, h('div', { class: 'btns', style: 'margin:0 0 8px' }, btn(t('newTemplate'), () => editTemplate(null, fill), store.templates.length ? '' : 'main')), list])
   fill()
 }
+// ---------- comparing prices ----------
+const COMPARE_UNITS = ['g', 'kg', 'ml', 'l', 'piece', 'm'] as const
+interface Item { name: string; price: string; packs: string; amount: string; unit: typeof COMPARE_UNITS[number] }
+const blankItem = (unit: Item['unit'] = 'kg'): Item => ({ name: '', price: '', packs: '', amount: '', unit })
+/** Kept while the app is open, so that a look at the note loses nothing */
+let items: Item[] = [blankItem(), blankItem()]
+/** "3,5" from a phone's number keyboard is 3.5 */
+const typed = (s: string) => normalize(s).replace(/\s/g, '').replace(/^(\d*),(\d{1,2})$/, '$1.$2').replace(/,/g, '')
+const isNumber = (s: string) => /^(?:\d+\.?\d*|\.\d+)$/.test(s) && Number(s) > 0
+/** The line for the note; empty until price and amount are there. */
+function itemLine(x: Item): string {
+  const price = typed(x.price), packs = typed(x.packs) || '1', amount = typed(x.amount)
+  if (![price, packs, amount].every(isNumber)) return ''
+  // Digits or signs in a name would become part of the sum
+  const name = x.name.replace(/[^\p{L}\p{M}\s]/gu, ' ').replace(/\s+/g, ' ').trim()
+  return `${name ? name + ': ' : ''}${Number(packs) === 1 ? '' : packs + ' × '}${amount} ${t(`u_${x.unit}`)} ${store.settings.lang === 'ar' ? 'ب' : 'for'} ${price}`
+}
+/** Only numbers to type: the quickest way in front of the shelf. */
+function openCompare() {
+  const at = state(), list = h('div'), outs: { row: HTMLElement; out: HTMLElement }[] = []
+  const update = () => {
+    const lines = items.map(itemLine), full = lines.flatMap((l, i) => l ? [i] : []), r = compute({ text: full.map(i => ed.keepOrder(lines[i], 0).text).join('\n'), excluded: [] })
+    items.forEach((_, i) => {
+      const x = full.includes(i) ? r.rows[full.indexOf(i)] : null, best = !!x && isBest(x)
+      outs[i].row.classList.toggle('best', best)
+      outs[i].out.replaceChildren(...(x?.offer ? [h('b', { dir: 'auto' }, written(x)), x.offer.over ? h('small', {}, best ? '✓ ' + t('cheapest') : t('dearer', percent(x.offer.over))) : ''] : []))
+    })
+    add.disabled = !full.length
+  }
+  const field = (x: Item, k: 'price' | 'packs' | 'amount', label: TKey, i: number) => h('label', { class: k }, h('small', {}, t(label)),
+    h('input', { inputmode: 'decimal', enterkeyhint: 'next', autocomplete: 'off', dir: 'ltr', value: x[k], placeholder: k === 'packs' ? '1' : '', 'aria-label': `${t(label)} ${i + 1}`, oninput: (e: Event) => { x[k] = (e.target as HTMLInputElement).value; update() },
+      onkeydown: (e: KeyboardEvent) => {
+        if (e.key !== 'Enter') return
+        e.preventDefault()
+        // the price, the amount, then the next item
+        const all = [...list.querySelectorAll<HTMLInputElement>('.price input,.amount input')], next = all[all.indexOf(e.target as HTMLInputElement) + 1]
+        if (next) next.focus(); else more()
+      } }))
+  const fill = () => {
+    outs.length = 0
+    list.replaceChildren(...items.map((x, i) => {
+      const out = h('div', { class: 'per' })
+      const row = h('div', { class: 'item' },
+        h('div', { class: 'top' }, h('input', { class: 'name', value: x.name, placeholder: `${i + 1}. ${t('itemName')}`, 'aria-label': `${t('itemName')} ${i + 1}`, autocomplete: 'off', oninput: (e: Event) => { x.name = (e.target as HTMLInputElement).value; update() } }), out),
+        h('div', { class: 'cells' }, field(x, 'price', 'cPrice', i), field(x, 'packs', 'cPacks', i), field(x, 'amount', 'cAmount', i),
+          h('label', { class: 'unit' }, h('small', {}, t('cUnit')), h('select', { 'aria-label': `${t('cUnit')} ${i + 1}`, onchange: (e: Event) => {
+            const from = x.unit, to = (e.target as HTMLSelectElement).value as Item['unit']
+            // Items not filled in yet follow along
+            for (const y of items) if (y === x || (y.unit === from && !y.amount)) y.unit = to
+            list.querySelectorAll<HTMLSelectElement>('select').forEach((s, j) => { s.value = items[j].unit })
+            update()
+          } }, ...COMPARE_UNITS.map(u => h('option', { value: u, selected: u === x.unit }, t(`u_${u}`)))))))
+      outs.push({ row, out })
+      return row
+    }))
+    update()
+  }
+  const focus = (i: number) => list.querySelectorAll<HTMLInputElement>('.price input')[i]?.focus()
+  const more = () => { items.push(blankItem(items.at(-1)?.unit)); fill(); focus(items.length - 1) }
+  const add = btn(t('toNote'), () => {
+    d.close()
+    apply(ed.insertLines(at, items.map(itemLine).filter(Boolean).join('\n')))
+    ta.focus({ preventScroll: true })
+  }) as HTMLButtonElement
+  const d = dialog([head(t('compare')), h('p', {}, t('compareHint')), list,
+    h('div', { class: 'btns' }, btn(t('addItem'), more, 'main'), add, btn(t('clearAll'), () => { items = [blankItem(items[0].unit), blankItem(items[0].unit)]; fill(); focus(0) }))], 'full tries')
+  fill()
+  focus(Math.max(0, items.findIndex(x => !x.price)))
+}
+
 /** Lines to try, with their results; a tap adds one to the note. */
 function openExamples() {
   const at = state()

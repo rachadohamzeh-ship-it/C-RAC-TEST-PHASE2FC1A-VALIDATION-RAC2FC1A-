@@ -16,6 +16,8 @@ export type SpanKind = 'num' | 'op' | 'ref' | 'name' | 'fn' | 'text' | 'comment'
 export interface Span { start: number; end: number; kind: SpanKind }
 /** Saturday and Sunday; 0 is Sunday */
 const WEEKEND: readonly number[] = [6, 0]
+/** One price among those it can be compared with. `over`: how much more than the cheapest, 0.1 for 10%; null when it stands alone. */
+export interface Deal { unit: string; cur: string | null; paid: Num; over: Num | null; group: number[] }
 export interface Row {
   value: Num | null
   /** a date, as days since 1970; a number of days between two dates; a time, in seconds. None is added to plain numbers in totals */
@@ -49,6 +51,8 @@ export interface Row {
   loose: boolean
   /** currencies whose exchange rates were used */
   rated: string[]
+  /** "3 لتر ب 12": the value is the price of one litre */
+  offer: Deal | null
 }
 /** `time`: the note counts nothing but times, so the total is one too */
 export interface Result { rows: Row[]; total: Num; count: number; time: boolean; /** currency of the total, if lines in several were converted */ currency: string | null; /** several currencies that can't be added up */ mixed: boolean; /** the currency its lines are in */ money: string | null; /** currencies whose exchange rates were used */ rated: string[] }
@@ -1706,6 +1710,161 @@ function howMany(s: string, from: number, names: Names): { value: Num | null; un
   if (to.kind === 'data' && [to, ...amounts.map(a => a.unit)].some(u => Number(u.size) >= 1024)) detail.push(arabic ? 'الكيلو هنا 1024. بعض الشركات تحسبه 1000.' : 'Kilo is 1024 here. Some companies count 1000.')
   return { value: v, unit: nameFor(v.toNumber(), after.slice(0, wanted.used).join(' ')), detail, spans }
 }
+/** What a price buys. `size`: in the first unit of its kind, or in pieces; `base`: size of the unit that the price is shown for. */
+interface Offer { kind: string; size: Num; own: { size: Num; name: string }; item: string; explicit: boolean; /** the price is in words, which a sum would leave out */ worded: boolean; paid: Num; cur: string | null; arabic: boolean; spans: Span[] }
+const stem = (w: string) => { const x = plain(w).replace(/^ال/, ''); return x.length > 3 ? x.replace(/(?:ات|ه|es|s)$/, '') : x }
+/** "3 لتر ب 12 دولار", "المراعي 6 × 330 مل ب 4", "72 حفاضة ب 15 - 10%", "نص كيلو جبنة ب 5", "500g for $3" */
+function readOffer(s: string, from: number): Offer | null {
+  const spans: Span[] = [], num = (at: number, any = false): { v: Num; end: number } | null => {
+    const m = exec(NUM_GROUPED, s, at) ?? exec(NUM, s, at), scale = m && scaleAt(s, at + m[0].length, NO_NAMES)
+    let n: { v: Num; end: number } | null = m ? { v: number(m[0]).mul(scale?.by ?? 1), end: scale?.end ?? at + m[0].length } : null
+    if (!n && any) {
+      const part = fractionAt(s, at, NO_NAMES), said = part ? null : numberAt(s, at, NO_NAMES)
+      n = part ? { v: new D(part.f[0]).div(part.f[1]), end: part.end } : said ? { v: new D(said.value), end: said.end } : null
+    }
+    if (n) spans.push({ start: at, end: n.end, kind: 'num' })
+    return n
+  }
+  const half = (n: { v: Num; end: number }) => { const x = andFraction(s, n.end, NO_NAMES); return x ? { v: n.v.add(x.by), end: x.end } : n }
+  const words = (at: number) => [...(/^(?:[\p{L}\p{M}²٢'’]+\s*){0,3}/u.exec(s.slice(at))![0]).matchAll(/\S+/g)]
+  const unitAt = (at: number) => {
+    const list = words(at), u = namedUnit(list.map(x => x[0]))
+    return u && !['celsius', 'fahrenheit', 'angle', 'speed'].includes(u.unit.kind) ? { ...u, end: at + list[u.used - 1].index + list[u.used - 1][0].length, raw: s.slice(at, at + list[u.used - 1].index + list[u.used - 1][0].length) } : null
+  }
+  const sep = /(?:بسعر\s+|(?:for|at)\s+(?=[\d.$])|ب\u0640*\s*(?=[\d.$]))/iuy
+  let i = skip(s, from), size: Num | null = null, unit: Named | null = null, noun = '', named = '', explicit = false
+  const item: string[] = []
+  const sized = (n: Num, u: NonNullable<ReturnType<typeof unitAt>>) => {
+    const [a, b] = u.unit.size.split('/')
+    unit = u.unit; named = u.two || /[\u0600-\u06ff]/.test(u.raw) ? u.unit.id.replace(/_/g, ' ') : u.raw
+    if (/^كيلو/.test(plain(u.raw)) && u.unit.id === 'كيلو') named = 'كيلو'
+    return n.mul(u.two ? 2 : 1).mul(a).div(b ?? 1)
+  }
+  // The amount, perhaps behind a name
+  for (;;) {
+    const w = exec(/[\p{L}\p{M}'’]+/uy, s, i)
+    if (!w) break
+    const part = fractionAt(s, i, NO_NAMES), u = unitAt(part ? skip(s, part.end) : i)
+    if (u && exec(sep, s, i) === null) {
+      if (part) spans.push({ start: i, end: part.end, kind: 'num' })
+      size = sized(part ? new D(part.f[0]).div(part.f[1]) : new D(1), u); i = u.end
+      const more = andFraction(s, i, NO_NAMES)
+      if (more) { size = size.add(sized(more.by, { ...u, two: false })); i = more.end }
+      break
+    }
+    if (exec(sep, s, i) || HOW_MUCH.has(plain(w[0]))) return null
+    i = skip(s, i + w[0].length)
+    const mark = exec(/[-:]\s+/y, s, i)
+    if (mark) i += mark[0].length
+  }
+  if (!size) {
+    let n = num(i)
+    if (!n) return null
+    explicit = true
+    const times = exec(/\s*[x*]\s*(?=\d)/iy, s, n.end)
+    if (times) { const each = num(n.end + times[0].length)!; n = { v: n.v.mul(each.v), end: each.end } }
+    n = half(n)
+    let u = unitAt(skip(s, n.end))
+    if (u) {
+      const more = half({ v: n.v, end: u.end })
+      size = sized(more.v, u); i = more.end
+      const pack = exec(/\s*[x*]\s*(?=\d)/iy, s, i)
+      if (pack) { const count = num(i + pack[0].length)!; size = size.mul(count.v); i = count.end } else {
+        // "كيلو و200 غرام"
+        const and = exec(/\s*(?:\+|و)\s*(?=\d)/uy, s, i), mark = spans.length, small = and && num(i + and[0].length), v = small && unitAt(skip(s, small.end))
+        if (v && v.unit.kind === u.unit.kind) { const keep = [unit, named] as const; size = size.add(sized(small!.v, v)); [unit, named] = keep; i = v.end } else spans.length = mark
+      }
+    } else {
+      const at = skip(s, n.end), w = exec(/[\p{L}\p{M}'’]+/uy, s, at)
+      if (!w || exec(sep, s, at) || HOW_MUCH.has(plain(w[0])) || MONTHS.has(plain(w[0])) || NOT_UNITS.test(w[0]) || currencyAt(s, at, NO_NAMES)) return null
+      i = at + w[0].length; noun = w[0]
+      // "4 علب 400 غرام"
+      const mark = spans.length, second = num(skip(s, i))
+      u = second && unitAt(skip(s, second.end))
+      if (u) { size = sized(second!.v.mul(n.v), u); noun = ''; i = u.end } else { spans.length = mark; size = n.v }
+    }
+  }
+  // The price: "ب 12", "for $12", or only "12 دولار"
+  let cost = false, worded = false
+  for (;;) {
+    i = skip(s, i)
+    const by = exec(sep, s, i)
+    if (by) { i += by[0].length; cost = true; break }
+    const said = /^ب(?=[\p{L}\s])/u.test(s.slice(i)) ? numberAt(s, skip(s, i + 1), NO_NAMES) : null
+    if (said) { i = skip(s, i + 1); cost = worded = true; break }
+    const w = exec(/[\p{L}\p{M}'’]+/uy, s, i)
+    if (!w) break
+    if (HOW_MUCH.has(plain(w[0]))) return null
+    item.push(stem(w[0])); i += w[0].length
+  }
+  let cur: string | null = null
+  if (s[i] === '$') { cur = 'USD'; i++ }
+  let price = num(i, true)
+  if (!price) return null
+  price = half(price)
+  const after = currencyAt(s, skip(s, price.end), NO_NAMES)
+  i = after?.end ?? price.end
+  cur = after?.cur ?? cur
+  if (!cost && !cur) return null
+  let paid = price.v
+  const off = exec(/\s*(?:-|خصم|حسم)\s*(?=\d)/uy, s, i)
+  if (off) {
+    const n = num(i + off[0].length)!
+    if (s[skip(s, n.end)] !== '%') return null
+    paid = paid.mul(new D(100).sub(n.v)).div(100); i = skip(s, n.end) + 1
+  }
+  if (cur === 'USC') { cur = 'USD'; paid = paid.div(100) }
+  // A name may follow, but no other sum
+  const tail = s.slice(i)
+  if (/[^\p{L}\p{M}\s.'’]/u.test(tail) || tail.split(/\s+/).some(w => HOW_MUCH.has(plain(w))) || !size.gt(0) || !paid.gt(0)) return null
+  const u = unit as Named | null, arabic = /[\u0600-\u06ff]/.test(s.slice(from))
+  return { kind: u ? u.kind : 'piece ' + stem(noun), size, own: { size: u ? sizeOf(u) : new D(1), name: u ? named : noun }, item: item.join(' '), explicit, worded, paid, cur, arabic, spans }
+}
+// Only the line being typed is new at each key
+const offersSeen = new Map<string, Offer | null>()
+function offerOf(s: string, from: number): Offer | null {
+  const key = from + '|' + s
+  let o = offersSeen.get(key)
+  if (o === undefined) {
+    o = readOffer(s, from)
+    if (offersSeen.size > 3000) offersSeen.clear()
+    offersSeen.set(key, o)
+  }
+  return o
+}
+const sizeOf = (u: Named) => { const [a, b] = u.size.split('/'); return new D(a).div(b ?? 1) }
+/** Weights are shown for a kilo and volumes for a litre, so that a packet and a sack can be compared at a glance. */
+function compareOffers(offers: (Offer | null)[], rates: Rates): (Deal & { price: Num; rated: string[] } | undefined)[] {
+  const out: (Deal & { price: Num; rated: string[] } | undefined)[] = []
+  for (let a = 0; a < offers.length; a++) {
+    if (!offers[a]) continue
+    let b = a
+    while (offers[b + 1]) b++
+    const block = Array.from({ length: b - a + 1 }, (_, k) => a + k)
+    for (const kind of new Set(block.map(i => offers[i]!.kind))) {
+      const same = block.filter(i => offers[i]!.kind === kind), sure = same.filter(i => offers[i]!.explicit)
+      // "كيلو تفاح ب 5" and "كيلو موز ب 3" are a shopping list
+      const all = sure.length ? same.filter(i => offers[i]!.explicit || !offers[i]!.item || sure.some(j => offers[j]!.item === offers[i]!.item)) : []
+      const curs = new Set(all.map(i => offers[i]!.cur).filter((c): c is string => !!c)), first = offers[all[0]]
+      if (!first) continue
+      const base = kind === 'weight' ? { size: new D(1000), name: first.arabic ? 'كيلو' : 'kg' } : kind === 'volume' ? { size: new D(1), name: first.arabic ? 'لتر' : 'L' } : { ...first.own }
+      // the singular, if someone wrote it
+      if (kind.startsWith('piece')) base.name = all.map(i => offers[i]!.own.name).reduce((x, y) => y.length < x.length ? y : x)
+      const known = [...curs].every(c => c === 'USD' || new D(rates[c] ?? 0).gt(0)), one = curs.size === 1 ? [...curs][0] : null
+      // Without a currency the price is in the one currency that the others name
+      const curOf = (i: number) => offers[i]!.cur ?? one, dollars = (i: number, v: Num) => curs.size < 2 || curOf(i) === 'USD' ? v : v.div(new D(rates[curOf(i)!] ?? 1))
+      const comparable = curs.size < 2 ? all : known ? all.filter(i => offers[i]!.cur) : []
+      const price = new Map(all.map(i => [i, tidy(offers[i]!.paid.mul(base.size).div(offers[i]!.size))]))
+      const low = comparable.length > 1 ? comparable.map(i => dollars(i, price.get(i)!)).reduce((x, y) => y.lt(x) ? y : x) : null
+      for (const i of all) {
+        const inside = low && comparable.includes(i)
+        out[i] = { unit: base.name, cur: curOf(i), paid: offers[i]!.paid, price: price.get(i)!, over: inside ? tidy(dollars(i, price.get(i)!).div(low).sub(1)) : null, group: inside ? comparable : [i], rated: inside && curs.size > 1 ? [...curs].filter(c => c !== 'USD') : [] }
+      }
+    }
+    a = b
+  }
+  return out
+}
 /** Words behind "كم" that don't ask for a unit */
 const NOT_UNITS = /^(?:ال|بال|لل|باقي|بقي|بقى|بيبقى|ضل|سعر|ثمن|حق|مرة|بالم|في|من|صار|صاروا|يعني|نسبة|شخص|واحد|بيطلع|بيصير|المجموع|مجموع|كان|is|are|left)/iu
 function into(n: Num, a: Named, b: Named): Num | null {
@@ -1757,11 +1916,11 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
   const active = new Set<Compiled>(), calls = { n: 0 }
 
   names.weekend = weekend
-  const asides: (Num | undefined)[] = [], unanswered = new Set<number>()
+  const asides: (Num | undefined)[] = [], unanswered = new Set<number>(), offers: (Offer | null)[] = []
   const parsed: Token[][] = []
   const equations: ({ name: string; left: Token[]; right: Token[]; key: string | null } | undefined)[] = []
   const rows: Row[] = lines.map((raw, i) => {
-    const row: Row = { value: null, kind: null, error: null, subtotal: false, excluded: excluded.has(i), intermediate: false, skipped: false, spans: [], solution: null, currency: null, base: null, digital: false, read: null, aside: false, detail: [], live: false, money: null, loose: false, rated: [] }
+    const row: Row = { value: null, kind: null, error: null, subtotal: false, excluded: excluded.has(i), intermediate: false, skipped: false, spans: [], solution: null, currency: null, base: null, digital: false, read: null, aside: false, detail: [], live: false, money: null, loose: false, rated: [], offer: null }
     const full = dollarsBehind(normalize(raw), lines.length)
     const cut = full.search(/;|\/\//)
     const s = cut < 0 ? full : full.slice(0, cut)
@@ -1822,6 +1981,7 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         parsed.push([])
         return row
       }
+      if (!row.intermediate) offers[i] = offerOf(s, from)
       const many = howMany(s, from, names)
       if (many) {
         row.aside = true
@@ -1863,6 +2023,17 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
     }
   })
 
+  const deals = compareOffers(offers, rates)
+  // "كيلو ب 5" is an amount by itself, and a price per kilo next to "3 كيلو ب 12"
+  const deal = (i: number) => {
+    const { price, rated, ...offer } = deals[i]!, row = rows[i]
+    for (const c of rated) using?.add(c)
+    row.offer = offer; row.aside = true; row.error = null; row.kind = null; row.read = null
+    row.value = price; row.currency = null; row.excluded = false
+    const numbers = offers[i]!.spans, notes = row.spans.filter(x => x.kind === 'comment'), end = notes.find(x => x.start > numbers[0].start)?.start ?? lines[i].length
+    let at = notes.filter(x => x.start < numbers[0].start).at(-1)?.end ?? 0
+    row.spans = [...notes, ...numbers.sort((a, b) => a.start - b.start).flatMap(x => { const words: Span = { start: at, end: x.start, kind: 'text' }; at = x.end; return [words, x] }), { start: at, end, kind: 'text' as const }].filter(x => x.end > x.start).sort((a, b) => a.start - b.start)
+  }
   const state = new Uint8Array(lines.length) // 0 new, 1 running, 2 done
   /** a line that is only a date shows no result, but can be referred to */
   const dates: (Num | undefined)[] = []
@@ -1949,7 +2120,8 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         row.solution = { name, ...found }
         row.value = found.roots[0]
         row.kind = 'roots'
-      } else if (unanswered.has(i)) throw new CalcError('unit')
+      } else if (deals[i] && (!offers[i]!.explicit || offers[i]!.worded)) deal(i)
+      else if (unanswered.has(i)) throw new CalcError('unit')
       else if (asides[i]) row.value = asides[i]!
       else if (parsed[i].length) {
         const x = evaluate(parsed[i], { weekend, rated, lookup, range, ans: ansFor(i), angle, rates, active, calls })
@@ -1961,6 +2133,8 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
       }
     } catch (e) {
       row.error = e instanceof CalcError ? e.code : 'math'
+      // Only where the line has no other meaning
+      if (deals[i] && row.error === 'syntax') deal(i)
     }
     using = before
     row.rated = [...rated]
