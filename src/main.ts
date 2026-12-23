@@ -1156,16 +1156,47 @@ function renderBar() {
 // Not while a dialog is open: the page would cover it.
 function fullScreen() {
   if (!store.settings.full) { if (document.fullscreenElement) document.exitFullscreen().catch(() => { /* already left */ }); return }
-  if (document.fullscreenElement || !document.fullscreenEnabled || document.querySelector('dialog[open]')) return
-  document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => { /* refused; the next tap tries again */ })
+  // Nor while the phone's keyboard is open or on its way: the phone then brings it back over our keypad
+  if (document.fullscreenElement || !document.fullscreenEnabled || document.querySelector('dialog[open]') || mode === 'abc' || switching || phoneKeyboard()) return
+  // The field is let go of meanwhile, for the same reason
+  const typing = document.activeElement === ta
+  if (typing) ta.blur()
+  const back = () => { if (typing && !document.querySelector('dialog[open]')) ta.focus({ preventScroll: true }) }
+  document.documentElement.requestFullscreen({ navigationUI: 'hide' }).catch(() => { /* refused; the next tap tries again */ }).then(() => setTimeout(back, 150))
 }
 window.addEventListener('click', () => { if (store.settings.full) fullScreen() })
 document.addEventListener('fullscreenchange', () => { if (visible() > screen.height * .7) tallest = visible(); resized() })
 
 const vv = window.visualViewport
 const FRAMED = (!!import.meta.env.VITE_PREVIEW || window.parent !== window) && matchMedia('(pointer: coarse)').matches
+const COARSE = matchMedia('(pointer: coarse)').matches
 const visible = () => Math.round(vv ? vv.height * vv.scale : innerHeight)
 let told = !FRAMED, tallest = visible(), wide = innerWidth
+const phoneKeyboard = () => tallest - visible() > 120
+let stray = false, strayTimer = 0, strayTries = 0
+/**
+ * The phone's keyboard over our keypad hides the note. Asks the phone to close it;
+ * if it stays, our keypad makes way.
+ */
+function strayKeyboard() {
+  clearTimeout(strayTimer)
+  const wrong = () => mode !== 'abc' && COARSE && phoneKeyboard() && !document.querySelector('dialog[open]')
+  if (!wrong()) { stray = false; strayTries = 0; return }
+  // Keep everything in place while it is being closed
+  stray = strayTries < 2
+  strayTimer = window.setTimeout(() => {
+    if (!wrong()) { strayKeyboard(); layout(); return }
+    if (strayTries++ < 2) {
+      ta.blur()
+      ta.inputMode = 'none'
+      strayTimer = window.setTimeout(() => { if (!document.querySelector('dialog[open]')) ta.focus({ preventScroll: true }); strayKeyboard() }, 350)
+      return
+    }
+    stray = false; strayTries = 0
+    mode = 'abc'; ta.inputMode = 'text'
+    renderBar(); renderPad(); layout(); reveal()
+  }, switching ? 950 : 350)
+}
 let switching = false, switchTimer = 0, learnTimer = 0, dialogTimer = 0
 const setVar = (name: string, px: number) => document.documentElement.style.setProperty(name, px + 'px')
 function keyboardHeight() {
@@ -1175,7 +1206,7 @@ function keyboardHeight() {
 function layout() {
   const now = visible(), k = keyboardHeight()
   // While the keyboard comes or goes, keep the place it has or will have
-  setVar('--vh', mode === 'keys' && switching ? tallest : now)
+  setVar('--vh', mode === 'keys' && (switching || stray) ? tallest : now)
   const room = mode !== 'abc' ? 0 : !told ? k : switching ? Math.max(0, k - (tallest - now)) : 0
   setVar('--room', room)
   if (k) setVar('--pad', k); else document.documentElement.style.removeProperty('--pad')
@@ -1200,7 +1231,8 @@ document.addEventListener('focusin', e => {
 function resized() {
   if (innerWidth !== wide) { wide = innerWidth; tallest = 0 }
   tallest = Math.max(tallest, visible())
-  if (tallest - visible() > 120) told = true
+  if (phoneKeyboard()) told = true
+  strayKeyboard()
   clearTimeout(learnTimer)
   learnTimer = window.setTimeout(() => {
     const height = tallest - visible()
