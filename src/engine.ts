@@ -43,9 +43,14 @@ export interface Row {
   detail: string[]
   /** changes by the minute */
   live: boolean
+  /** the currency it is an amount of, also when that isn't shown; `loose`: one side of a product, so perhaps something else */
+  money: string | null
+  loose: boolean
+  /** currencies whose exchange rates were used */
+  rated: string[]
 }
 /** `time`: the note counts nothing but times, so the total is one too */
-export interface Result { rows: Row[]; total: Num; count: number; time: boolean; /** currency of the total, if lines in several were converted */ currency: string | null; /** several currencies that can't be added up */ mixed: boolean }
+export interface Result { rows: Row[]; total: Num; count: number; time: boolean; /** currency of the total, if lines in several were converted */ currency: string | null; /** several currencies that can't be added up */ mixed: boolean; /** the currency its lines are in */ money: string | null; /** currencies whose exchange rates were used */ rated: string[] }
 
 interface Token {
   t: 'num' | 'ref' | 'name' | 'fn' | 'ans' | 'op' | 'date' | 'time'
@@ -1192,6 +1197,8 @@ function trimTokens(tokens: Token[]): Token[] {
 
 interface Env {
   weekend?: readonly number[]
+  /** collects the currencies whose rates were used */
+  rated?: Set<string>
   lookup(line: number): Val
   /** counted values of lines from..to; times if there is nothing else */
   range(from: number, to: number): { all: Num[]; time: boolean; cur?: string | null; mixed?: boolean }
@@ -1267,6 +1274,7 @@ function evaluate(tokens: Token[], env: Env): Val {
     if (a || b || from[0] === '°' || to[0] === '°') throw new CalcError('syntax')
     if (from === 'USC') return tidy(exchange(v.div(100), 'USD', to))
     if (!rates[from] || !rates[to]) throw new CalcError('rate')
+    for (const c of [from, to]) if (c !== 'USD') env.rated?.add(c)
     return tidy(v.mul(rates[to]).div(rates[from]))
   }
   const foreign = (a: Val, b: Val) => !!a.cur && !!b.cur && !a.weak && !b.weak && areForeign(a.cur, b.cur)
@@ -1282,7 +1290,7 @@ function evaluate(tokens: Token[], env: Env): Val {
       } else if (long.unit) { const [x, y] = PER[pay.per!][long.unit]; return { v: tidy(long.v.mul(x).div(y).mul(pay.v)), ...keep } }
       else if (long.time || long.clock) throw new CalcError('syntax')
     }
-    return { v: tidy(a.v.mul(b.v)), time: a.time || b.time, unit: a.unit ?? b.unit, clock: a.clock ?? b.clock, ...(a.cur && b.cur && a.cur !== b.cur ? {} : { cur: a.cur ?? b.cur, weak: true }) }
+    return { v: tidy(a.v.mul(b.v)), time: a.time || b.time, unit: a.unit ?? b.unit, clock: a.clock ?? b.clock, ...(a.cur && b.cur && a.cur !== b.cur ? isMoney(a.cur) !== isMoney(b.cur) ? { cur: isMoney(a.cur) ? a.cur : b.cur, weak: true } : {} : { cur: a.cur ?? b.cur, weak: true }) }
   }
   /** Brings two values that are compared or added to the same measure. */
   const sameKind = (a: Val, b: Val): { a: Num; b: Num; time: boolean; unit?: Unit } => {
@@ -1660,7 +1668,7 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
   const parsed: Token[][] = []
   const equations: ({ name: string; left: Token[]; right: Token[]; key: string | null } | undefined)[] = []
   const rows: Row[] = lines.map((raw, i) => {
-    const row: Row = { value: null, kind: null, error: null, subtotal: false, excluded: excluded.has(i), intermediate: false, skipped: false, spans: [], solution: null, currency: null, base: null, digital: false, read: null, aside: false, detail: [], live: false }
+    const row: Row = { value: null, kind: null, error: null, subtotal: false, excluded: excluded.has(i), intermediate: false, skipped: false, spans: [], solution: null, currency: null, base: null, digital: false, read: null, aside: false, detail: [], live: false, money: null, loose: false, rated: [] }
     const full = dollarsBehind(normalize(raw), lines.length)
     const cut = full.search(/;|\/\//)
     const s = cut < 0 ? full : full.slice(0, cut)
@@ -1757,11 +1765,13 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
   /** a line that is only a date shows no result, but can be referred to */
   const dates: (Num | undefined)[] = []
   const money: Pick<Val, 'cur' | 'weak' | 'shown' | 'pct' | 'unit'>[] = []
+  let using: Set<string> | null = null
   const lookup = (line: number): Val => {
     if (line < 0 || line >= rows.length) throw new CalcError('ref')
     if (state[line] === 1) throw new CalcError('cycle')
     run(line)
     const r = rows[line]
+    for (const c of r.rated) using?.add(c)
     if (r.error) throw new CalcError(r.error === 'cycle' ? 'cycle' : 'ref')
     if (dates[line]) return { v: dates[line], date: true }
     if (!r.value) throw new CalcError('ref')
@@ -1776,10 +1786,10 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
     const named = numbers.map(j => money[j]?.cur && !money[j].weak && isMoney(money[j].cur!) ? money[j].cur! : ''), kinds = new Set(named.filter(Boolean))
     if (kinds.size > 1) {
       const to = named.find(Boolean)!, rate = (c: string) => c === 'USC' ? new D(rates.USD ?? 0).mul(100) : new D(rates[c] ?? 0)
-      if (named.includes('') || [...kinds].some(c => rate(c).isZero())) return { all: [], time: false, cur: null, mixed: true }
-      return { all: numbers.map((j, k) => tidy(rows[j].value!.mul(rate(to)).div(rate(named[k])))), time: false, cur: to, mixed: false }
+      if (named.includes('') || [...kinds].some(c => rate(c).isZero())) return { all: [], time: false, cur: null, mixed: true, rated: [] as string[] }
+      return { all: numbers.map((j, k) => tidy(rows[j].value!.mul(rate(to)).div(rate(named[k])))), time: false, cur: to, mixed: false, rated: [...kinds].map(c => c === 'USC' ? 'USD' : c).filter(c => c !== 'USD') }
     }
-    return { all: (times.length ? times : numbers).map(j => rows[j].value!), time: times.length > 0, cur: null, mixed: false }
+    return { all: (times.length ? times : numbers).map(j => rows[j].value!), time: times.length > 0, cur: null, mixed: false, rated: [] as string[] }
   }
   const add = (all: Num[]) => all.reduce((a, b) => a.add(b), new D(0))
   const range = (from: number, to: number) => {
@@ -1789,6 +1799,7 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
       if (state[j] === 1) throw new CalcError('cycle')
       run(j)
       if (rows[j].error) throw new CalcError(rows[j].error === 'cycle' ? 'cycle' : 'ref')
+      for (const c of rows[j].rated) using?.add(c)
       out.push(j)
     }
     return counted(out)
@@ -1804,7 +1815,8 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
   const run = (i: number) => {
     if (state[i]) return
     state[i] = 1
-    const row = rows[i]
+    const row = rows[i], rated = new Set<string>(), before = using
+    using = rated
     try {
       if (row.subtotal) {
         const above: number[] = []
@@ -1837,7 +1849,7 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         row.kind = 'roots'
       } else if (asides[i]) row.value = asides[i]!
       else if (parsed[i].length) {
-        const x = evaluate(parsed[i], { weekend, lookup, range, ans: ansFor(i), angle, rates, active, calls })
+        const x = evaluate(parsed[i], { weekend, rated, lookup, range, ans: ansFor(i), angle, rates, active, calls })
         money[i] = { cur: x.cur, weak: x.weak, shown: x.shown, pct: x.pct }
         if (x.shown) row.currency = x.cur?.replace(/^(دزين|اونص|علب|ربط|قنين|كرتون|تنك|حب|قطع)ه$/, '$1ة') ?? null
         row.base = x.base ?? null
@@ -1847,18 +1859,34 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
     } catch (e) {
       row.error = e instanceof CalcError ? e.code : 'math'
     }
+    using = before
+    row.rated = [...rated]
+    const m = money[i]
+    if (m?.cur && isMoney(m.cur) && row.kind === null) { row.money = m.cur; row.loose = !!m.weak }
     state[i] = 2
   }
 
   rows.forEach((_, i) => run(i))
-  const { all, time, cur, mixed } = counted(rows.map((_, i) => i))
-  return { rows, total: add(all), count: all.length, time, currency: cur, mixed }
+  const { all, time, cur, mixed, rated } = counted(rows.map((_, i) => i))
+  const inTotal = rows.filter((_, j) => counts(j))
+  return { rows, total: add(all), count: all.length, time, currency: cur, mixed, money: time ? null : cur ?? inTotal.find(r => r.money && !r.loose)?.money ?? null, rated: [...new Set([...rated ?? [], ...inTotal.flatMap(r => r.rated)])] }
 }
 
+const MONEY_PLACES: Record<string, number> = { LBP: 0, SYP: 0, IQD: 0, IRR: 0, JPY: 0, YER: 0, KWD: 3, BHD: 3, OMR: 3, JOD: 3, TND: 3, LYD: 3 }
+/** Decimal places for an amount of money: dollars and cents, whole liras. A very small amount shows three digits, never 0. */
+export function moneyPlaces(v: Num, currency: string, loose: boolean, general: number): number {
+  const n = MONEY_PLACES[currency] ?? 2, small = v.abs()
+  if (loose) return Math.max(n, general)
+  return !small.isZero() && small.lt(n ? .1 : 10) ? Math.min(10, Math.max(n, 2 - small.log(10).floor().toNumber())) : n
+}
 const MODES = { half: D.ROUND_HALF_UP, down: D.ROUND_DOWN, up: D.ROUND_UP, even: D.ROUND_HALF_EVEN } as const
 
 /** Value with tax added and with tax taken out. */
 export const withTax = (v: Num, rate: number) => ({ inc: v.mul(new D(rate).div(100).add(1)), exc: v.div(new D(rate).div(100).add(1)) })
+
+/** Whether rounding for display changes the value */
+export const isRoundedBy = (v: Num, f: Format) => v.abs().lt('1e21') && !v.toDecimalPlaces(f.decimals, MODES[f.rounding]).eq(v)
+export const toNum = (s: string): Num => new D(s)
 
 export function format(v: Num, f: Format): string {
   if (v.abs().gte('1e21')) return v.toExponential(8).replace(/\.?0+e/, 'e')

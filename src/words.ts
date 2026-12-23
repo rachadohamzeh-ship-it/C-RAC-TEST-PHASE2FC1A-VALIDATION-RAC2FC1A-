@@ -1,7 +1,17 @@
 // Words with a meaning in a sum: "3 thousand", "خمسة زائد ثلاثة", "every month", "today".
 
+// The same words come by at every key
+const seen = new Map<string, string>()
 /** Lower case, without vowel signs, and one spelling for letters people write in several ways: مئة and مية are "ميه". */
-export const plain = (w: string) => w.toLowerCase().replace(/[\u064b-\u0652\u0640]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[ئؤ]/g, 'ي')
+export function plain(w: string): string {
+  let p = seen.get(w)
+  if (p === undefined) {
+    p = w.toLowerCase().replace(/[\u064b-\u0652\u0640]/g, '').replace(/[أإآٱ]/g, 'ا').replace(/ة/g, 'ه').replace(/ى/g, 'ي').replace(/[ئؤ]/g, 'ي')
+    if (seen.size > 5000) seen.clear()
+    seen.set(w, p)
+  }
+  return p
+}
 const table = <T,>(...rows: [T, string][]) => new Map(rows.flatMap(([v, words]) => words.split(' ').map((w): [string, T] => [plain(w), v])))
 const list = (words: string) => new Set(words.split(' ').map(plain))
 

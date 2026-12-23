@@ -20,6 +20,12 @@ export interface Settings extends Format {
   popup: boolean
   /** hides the phone's own bars */
   full: boolean
+  /** height of the keypad; large is as tall as the phone's keyboard */
+  pad: 'small' | 'medium' | 'large'
+  /** one-handed: the top bar moves down and the keys to this side */
+  hand: 'off' | 'right' | 'left'
+  /** decimal places by currency */
+  money: boolean
   /** days off, for working days */
   weekend: keyof typeof WEEKENDS
   angle: Angle
@@ -42,7 +48,7 @@ const defaultExtensions = (): Extensions => ({
 })
 const defaultSettings = (): Settings => ({
   decimals: 3, rounding: 'half', fixed: false, group: true,
-  lang: /^en/i.test(navigator.language) ? 'en' : 'ar', theme: 'auto', size: 'medium', vibrate: true, popup: true, full: false, weekend: 'satsun',
+  lang: /^en/i.test(navigator.language) ? 'en' : 'ar', theme: 'auto', size: 'medium', vibrate: true, popup: true, full: false, weekend: 'satsun', money: true, pad: 'medium', hand: 'off',
   angle: 'rad', align: 'right', taxRate: 0, taxDecimals: 0, taxRounding: 'half',
 })
 
@@ -77,7 +83,7 @@ function cleanSettings(x: unknown): Settings {
     rounding: pick(x.rounding, ROUNDINGS, d.rounding),
     fixed: bool(x.fixed, d.fixed), group: bool(x.group, d.group),
     lang: pick(x.lang, ['ar', 'en'] as const, d.lang), theme: pick(x.theme, ['auto', 'light', 'dark'] as const, d.theme),
-    size: pick(x.size, ['small', 'medium', 'large'] as const, d.size), vibrate: bool(x.vibrate, d.vibrate), popup: bool(x.popup, d.popup), full: bool(x.full, d.full), weekend: pick(x.weekend, Object.keys(WEEKENDS) as (keyof typeof WEEKENDS)[], d.weekend),
+    size: pick(x.size, ['small', 'medium', 'large'] as const, d.size), vibrate: bool(x.vibrate, d.vibrate), popup: bool(x.popup, d.popup), full: bool(x.full, d.full), money: bool(x.money, d.money), pad: pick(x.pad, ['small', 'medium', 'large'] as const, d.pad), hand: pick(x.hand, ['off', 'right', 'left'] as const, d.hand), weekend: pick(x.weekend, Object.keys(WEEKENDS) as (keyof typeof WEEKENDS)[], d.weekend),
     angle: pick(x.angle, ['rad', 'deg'] as const, d.angle), align: pick(x.align, ['left', 'right'] as const, d.align),
     taxRate: typeof x.taxRate === 'number' && x.taxRate >= 0 && x.taxRate <= 1000 ? x.taxRate : d.taxRate,
     taxDecimals: pick(x.taxDecimals, [0, 1, 2, 3, 4], d.taxDecimals), taxRounding: pick(x.taxRounding, ROUNDINGS, d.taxRounding),

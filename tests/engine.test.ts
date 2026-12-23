@@ -1,5 +1,5 @@
 import { expect, test, describe } from 'vitest'
-import { checkFunction, compute, format, formatDate, type Format, asFraction, formatBase, formatTime } from '../src/engine'
+import { checkFunction, compute, format, moneyPlaces, toNum, formatDate, type Format, asFraction, formatBase, formatTime } from '../src/engine'
 import { BUILT_IN } from '../src/rates'
 import { keepOrder } from '../src/edit'
 
@@ -433,4 +433,19 @@ test('months, ages, working days, proportions, pay by the hour, dollars and citi
   expect(v('5\n$55 + 1')).toBe('56')
   expect(run('$55 + 1').rows[0].spans.filter(x => x.start < 4)).toEqual([{ start: 0, end: 3, kind: 'num' }])
   expect(v('5\n$1 + $55')).toBe('err')
+})
+
+test('decimals by currency, and which rates were used', () => {
+  const places = (v: string, c: string, loose = false, general = 0) => moneyPlaces(toNum(v), c, loose, general)
+  expect([places('0.3', 'USD'), places('0.3', 'USD', false, 6), places('8980437.2', 'LBP', false, 3), places('1.5', 'KWD'), places('0', 'USD')]).toEqual([2, 2, 0, 3, 0 + 2])
+  // small amounts are not shown as 0
+  expect([places('0.0011135', 'USD'), places('0.56', 'LBP')]).toEqual([5, 3])
+  expect([places('0.559', 'LBP', true, 3), places('0.559', 'LBP', true, 0)]).toEqual([3, 0])
+  const run = (s: string) => compute(s.split('\n'), new Set(), [], 'deg', [], undefined, BUILT_IN.rates)
+  const r = run('100 دولار إلى ليرة\n$1 + 5\n7\n12.5 دولار\n5 كيلو × 2000 ليرة\n100 يورو إلى ليرة')
+  expect(r.rows.map(x => x.rated)).toEqual([['LBP'], ['LBP'], [], [], [], ['EUR', 'LBP']])
+  expect(r.rows.map(x => x.money)).toEqual(['LBP', 'LBP', null, 'USD', 'LBP', 'LBP'])
+  expect(run('100 دولار\n50000 ليرة')).toMatchObject({ money: 'USD', rated: ['LBP'] })
+  expect(run('10\n12.5 دولار').money).toBe('USD')
+  expect(run('10\n5').money).toBe(null)
 })

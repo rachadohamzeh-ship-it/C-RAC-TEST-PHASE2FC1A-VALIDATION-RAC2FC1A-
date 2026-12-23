@@ -1,5 +1,5 @@
 import './style.css'
-import { asFraction, checkFunction, compute as computeLines, format, formatBase, formatDate, formatTime, FUNCTION_NAMES, inHours, isReserved, normalize, today, withTax, type Num, type Result, type Row } from './engine'
+import { asFraction, checkFunction, compute as computeLines, format, formatBase, formatDate, formatTime, FUNCTION_NAMES, inHours, isReserved, isRoundedBy, moneyPlaces, normalize, today, toNum, withTax, type Format, type Num, type Result, type Row } from './engine'
 import * as ed from './edit'
 import { helpFor } from './help'
 import { icon } from './icons'
@@ -33,7 +33,10 @@ let mode: 'keys' | 'abc' | 'hidden' = 'keys'
 const compute = (n: Pick<Note, 'text' | 'excluded'>) => computeLines(n.text.split('\n'), new Set(n.excluded), store.extensions.constants, store.settings.angle, store.extensions.functions, today(), store.rates(), { weekend: store.WEEKENDS[store.settings.weekend] })
 
 /** A line's result as shown: a number, a date, a time or a number of days */
-const showValue = (r: Row, f = store.settings) => {
+const places = (v: Row['value'], currency: string | null, loose = false): Format =>
+  v && currency && store.settings.money ? { ...store.settings, decimals: moneyPlaces(v, currency, loose, store.settings.decimals) } : store.settings
+const formatOf = (r: Row) => places(r.value, r.money, r.loose)
+const showValue = (r: Row, f = formatOf(r)) => {
   if (r.value && r.kind === 'time') return formatTime(r.value)
   if (r.value && r.base && r.base !== 10) return formatBase(r.value, r.base)
   if (r.solution) return `${r.solution.name} = ` + r.solution.roots.slice(0, 2).map(x => format(x, f)).join(' , ') + (r.solution.roots.length > 2 ? ' …' : '')
@@ -42,9 +45,16 @@ const showValue = (r: Row, f = store.settings) => {
   if (r.currency) return n + ' ' + r.currency
   return r.kind !== 'days' ? n : `${n} ${t(days === 1 ? 'day' : last >= 3 && last <= 10 ? 'days' : last > 10 ? 'days11' : 'days100')}`
 }
-const showTotalOf = (r: Result, group = store.settings.group) => r.mixed ? '؟' : r.time ? formatTime(r.total) : format(r.total, { ...store.settings, group }) + (r.currency ? ' ' + r.currency : '')
+const isRounded = (r: Row) => !!r.value && !r.error && !r.aside && !r.base && (r.solution ? r.solution.roots.some(x => isRoundedBy(x, formatOf(r))) : r.kind === null && isRoundedBy(r.value, formatOf(r)))
+const totalFormat = (r: Result) => places(r.total, r.money)
+const totalRounded = (r: Result) => !r.mixed && !r.time && isRoundedBy(r.total, totalFormat(r))
+/** The same in text that leaves the app */
+const written = (r: Row) => (isRounded(r) ? '≈ ' : '') + showValue(r)
+const showTotalOf = (r: Result, group = store.settings.group) => r.mixed ? '؟' : r.time ? formatTime(r.total) : format(r.total, { ...totalFormat(r), group }) + (r.currency ? ' ' + r.currency : '')
+const writtenTotal = (r: Result) => (totalRounded(r) ? '≈ ' : '') + showTotalOf(r)
+const about = () => h('span', { class: 'about', title: t('rounded') }, '≈')
 /** A line's result for copying: no thousands separators, no unit */
-const copyValue = (r: Row) => r.kind === 'date' ? formatDate(r.value!) : r.kind === 'time' ? formatTime(r.value!) : r.base && r.base !== 10 ? formatBase(r.value!, r.base) : r.solution ? r.solution.roots.map(x => format(x, { ...store.settings, group: false })).join(' , ') : format(r.value!, { ...store.settings, group: false })
+const copyValue = (r: Row) => r.kind === 'date' ? formatDate(r.value!) : r.kind === 'time' ? formatTime(r.value!) : r.base && r.base !== 10 ? formatBase(r.value!, r.base) : r.solution ? r.solution.roots.map(x => format(x, { ...store.settings, group: false })).join(' , ') : format(r.value!, { ...formatOf(r), group: false })
 
 // ---------- layout ----------
 const app = document.getElementById('app')!
@@ -75,6 +85,10 @@ function applySettings() {
   if (s.theme === 'auto') delete root.dataset.theme; else root.dataset.theme = s.theme
   root.style.setProperty('--fs', { small: '18px', medium: '22px', large: '27px' }[s.size])
   root.style.setProperty('--align', s.align)
+  root.style.setProperty('--ks', { small: '.92', medium: '1', large: '1.12' }[s.size])
+  root.dataset.hand = s.hand
+  root.dataset.pad = s.pad
+  if (note) layout()
   document.title = t('app')
   ta.setAttribute('aria-label', t('editor'))
   header.replaceChildren(iconBtn('menu', 'menu', openMenu), title, iconBtn('plus', 'newNote', () => { openNote(createNote('', '', store.folderOf(note)?.id)); ta.focus() }), iconBtn('gear', 'settings', openSettings))
@@ -236,12 +250,20 @@ function reveal() { rowsEl.children[currentLine()]?.scrollIntoView({ block: 'nea
  * and `size` was already enlarged.
  */
 const fitText = (s: string, room: number, size: number) => `font-size:${Math.min(1, room / (s.length * .64 * size)).toFixed(3)}em`
+let drawn: { key: string; el: HTMLElement }[] = []
 function render() {
   const lines = note.text.split('\n')
   result = compute(note)
   const fs = parseFloat(getComputedStyle(scroll).fontSize), room = scroll.clientWidth * .36 - 21
-  rowsEl.replaceChildren(...lines.map((line, i) => {
+  let rated = false
+  const old = drawn
+  drawn = lines.map((line, i) => {
     const r = result.rows[i]
+    if (r.rated.length) rated = true
+    const shown = r.error ? '؟' : showValue(r), near = isRounded(r)
+    const key = JSON.stringify([line, shown, near, r.spans, r.error, r.subtotal, r.skipped, r.intermediate, r.excluded, fs, room, store.settings.lang])
+    // Only lines that changed are drawn again
+    if (old[i]?.key === key) return old[i]
     const c = h('div', { class: 'c', 'aria-hidden': 'true' })
     let at = 0
     for (const s of r.spans) {
@@ -250,19 +272,22 @@ function render() {
       at = s.end
     }
     c.append(line.slice(at) || (at ? '' : '\u200b'))
-    const shown = r.error ? '؟' : showValue(r)
-    return h('div', { class: 'row' + (r.subtotal ? ' sub' : '') + (r.skipped ? ' skip' : '') },
+    const el = h('div', { class: 'row' + (r.subtotal ? ' sub' : '') + (r.skipped ? ' skip' : '') },
       h('button', { class: 'n', tabindex: '-1', 'aria-label': t('insertRef', '$' + (i + 1)), onclick: () => { apply(ed.insert(state(), '$' + (i + 1))); ta.focus({ preventScroll: true }) } }, String(i + 1)),
       c,
-      shown ? h('button', { style: fitText(shown, room, fs), class: 'r' + (r.error ? ' err' : r.intermediate ? ' mid' : r.excluded && !r.subtotal ? ' out' : ''), 'data-i': i }, shown) : h('div', { class: 'r' }))
-  }))
+      shown ? h('button', { style: fitText(near ? '≈ ' + shown : shown, room, fs), class: 'r' + (r.error ? ' err' : r.intermediate ? ' mid' : r.excluded && !r.subtotal ? ' out' : ''), 'data-i': i }, ...(near ? [about()] : []), shown) : h('div', { class: 'r' }))
+    return { key, el }
+  })
+  drawn.forEach((x, i) => { const at = rowsEl.children[i]; if (at !== x.el) { if (at) at.replaceWith(x.el); else rowsEl.append(x.el) } })
+  while (rowsEl.children.length > drawn.length) rowsEl.lastElementChild!.remove()
   const digits = String(lines.length).length
   document.documentElement.style.setProperty('--num', Math.max(36, 16 + digits * 13) + 'px')
   title.replaceChildren(h('bdi', {}, titleOf(note)))
   title.setAttribute('aria-label', `${t('rename')}: ${titleOf(note)}`)
   const total = showTotalOf(result)
-  totalEl.replaceChildren(h('small', {}, t('total')), h('b', { style: fitText(total, bar.clientWidth - 180, parseFloat(getComputedStyle(totalEl).fontSize)) }, total))
+  totalEl.replaceChildren(h('small', {}, t('total')), h('b', { style: fitText(total, bar.clientWidth - 180, parseFloat(getComputedStyle(totalEl).fontSize)) }, ...(totalRounded(result) ? [about()] : []), total))
   track()
+  if ((rated || result.rated.length) && !reminded && oldRates([...result.rated, ...result.rows.flatMap(r => r.rated)])) { reminded = true; toast(t('oldRates', quotesDay())) }
 }
 
 // "today" may have changed while the app was in the background
@@ -339,7 +364,8 @@ function showResult(i: number) {
     ...(r.solution && r.solution.roots.length > 1 ? r.solution.roots.map(x => h('div', { class: 'set' }, h('span', { dir: 'ltr' }, r.solution!.name), h('b', { dir: 'ltr' }, format(x, store.settings)))) : []),
     ...(r.solution?.more ? [h('p', {}, t('moreRoots'))] : []),
     ...(r.digital && r.value.isInteger() ? [['Decimal', 10], ['Binary', 2], ['Hexadecimal', 16]].map(([name, base]) => h('div', { class: 'set' }, h('span', {}, name as string), h('b', { dir: 'ltr', style: 'overflow-wrap:anywhere' }, formatBase(r.value!, base as number)))) : []),
-    ...(!r.kind && !r.base && !r.currency && full !== shown.replace(/,/g, '') ? [h('p', {}, t('exact') + ': ', h('bdi', { dir: 'ltr' }, full))] : []),
+    ...(!r.kind && !r.base && isRounded(r) ? [h('p', {}, t('exact') + ': ', h('bdi', { dir: 'ltr' }, r.rated.length ? r.value.toSignificantDigits(15).toString() : full))] : []),
+    ...rateLines(r.rated, () => { d.close(); showResult(i) }),
     ...(r.aside ? [] : r.kind === 'time' ? [setLine('inHours', format(inHours(r.value), store.settings))] : r.kind ? [] : fraction ? [setLine('fraction', fraction)] : []),
     ...(r.kind || r.aside ? [] : taxLines(r.value)),
     h('div', { class: 'btns' },
@@ -347,6 +373,20 @@ function showResult(i: number) {
       btn(t('insertRef', ref), () => { d.close(); apply(ed.insert(state(), ref)); ta.focus() }),
       !r.subtotal && !r.intermediate && !r.aside && (!r.kind || r.kind === 'time') && btn(t(r.excluded ? 'include' : 'exclude'), () => { d.close(); toggle(i) })),
   ])
+}
+const quotesDay = () => store.quotes.date.split('-').reverse().join('/')
+let reminded = false
+/** Rates of more than a week ago; a rate of one's own doesn't age */
+const oldRates = (codes: string[]) => codes.some(c => !(c in store.ownRates)) && today() - Date.parse(store.quotes.date) / 864e5 > 7
+/** Which exchange rates were used, and of which day */
+function rateLines(codes: string[], again: () => void): Node[] {
+  if (!codes.length) return []
+  const rates = store.rates(), publicOnes = codes.some(c => !(c in store.ownRates)), old = oldRates(codes)
+  return [
+    ...codes.map(c => h('div', { class: 'set' }, h('span', {}, h('bdi', { dir: 'ltr' }, `1 USD = ${format(toNum(rates[c]), { decimals: 4, rounding: 'half', fixed: false, group: true })} ${c}`)), h('b', {}, c in store.ownRates ? t('ownRate') : quotesDay()))),
+    ...(old ? [h('p', { class: 'old' }, t('oldRates', quotesDay()))] : []),
+    ...(publicOnes && !import.meta.env.VITE_PREVIEW ? [h('div', { class: 'btns' }, btn(t('updateRates'), async () => { if (await updateRates()) { render(); again() } }))] : []),
+  ]
 }
 function toggle(i: number) {
   undoStack.push(snapshot()); redoStack = []; lastEdit = 0
@@ -358,7 +398,8 @@ function showTotal() {
   const avg = result.count ? result.total.div(result.count) : result.total
   const d = dialog([
     head(t('total')), h('div', { class: 'big' }, showTotalOf(result)),
-    setLine('average', result.time ? formatTime(avg) : format(avg, store.settings)), setLine('count', String(result.count)), ...(result.time ? [setLine('inHours', format(inHours(result.total), store.settings))] : taxLines(result.total)),
+    ...rateLines(result.rated, () => { d.close(); showTotal() }), ...(totalRounded(result) ? [h('p', {}, t('exact') + ': ', h('bdi', { dir: 'ltr' }, result.rated.length ? result.total.toSignificantDigits(15).toString() : result.total.toString()))] : []),
+    setLine('average', result.time ? formatTime(avg) : format(avg, totalFormat(result))), setLine('count', String(result.count)), ...(result.time ? [setLine('inHours', format(inHours(result.total), store.settings))] : taxLines(result.total)),
     h('div', { class: 'btns' }, btn(t('copy'), () => { d.close(); copy(showTotalOf(result, false)) }, 'main'), btn(t('shareNote'), () => { d.close(); openShare(note) })),
   ])
 }
@@ -539,8 +580,8 @@ const trimmed = (n: Note) => n.text.trimEnd().split('\n')
 function asText(n: Note) {
   const r = compute(n), lines = trimmed(n)
   return [...(n.name ? [n.name, ''] : []),
-    ...lines.map((l, i) => ed.stripMarks(l).trimEnd() + (r.rows[i].value ? ' = ' + showValue(r.rows[i]) + (leftOut(r.rows[i]) ? ' *' : '') : '')),
-    '', `${t('total')}: ${showTotalOf(r)}`, ...(r.rows.some(leftOut) ? ['* ' + t('leftOut')] : [])].join('\n')
+    ...lines.map((l, i) => ed.stripMarks(l).trimEnd() + (r.rows[i].value ? ' = ' + written(r.rows[i]) + (leftOut(r.rows[i]) ? ' *' : '') : '')),
+    '', `${t('total')}: ${writtenTotal(r)}`, ...(r.rows.some(leftOut) ? ['* ' + t('leftOut')] : [])].join('\n')
 }
 function openShare(n: Note) {
   const text = asText(n)
@@ -561,8 +602,8 @@ function printNote(n: Note) {
   const sheet = h('div', { id: 'print' }, h('h1', { dir: 'auto' }, titleOf(n)), h('p', {}, new Date().toLocaleDateString(store.settings.lang === 'ar' ? 'ar-u-nu-latn' : 'en', { dateStyle: 'long' })),
     h('table', { dir: 'ltr' }, h('tbody', {}, ...trimmed(n).map((l, i) => {
       const x = r.rows[i]
-      return h('tr', { class: x.subtotal ? 'sub' : x.skipped ? 'skip' : '' }, h('td', {}, String(i + 1)), h('td', {}, l), h('td', { dir: 'auto' }, x.error ? '؟' : showValue(x) + (leftOut(x) ? ' *' : '')))
-    }), h('tr', { class: 'sum' }, h('td'), h('td', {}, t('total')), h('td', {}, showTotalOf(r))))),
+      return h('tr', { class: x.subtotal ? 'sub' : x.skipped ? 'skip' : '' }, h('td', {}, String(i + 1)), h('td', {}, l), h('td', { dir: 'auto' }, x.error ? '؟' : written(x) + (leftOut(x) ? ' *' : '')))
+    }), h('tr', { class: 'sum' }, h('td'), h('td', {}, t('total')), h('td', {}, writtenTotal(r))))),
     r.rows.some(leftOut) ? h('p', {}, '* ' + t('leftOut')) : null)
   document.querySelector('#print')?.remove()
   document.body.append(sheet)
@@ -582,13 +623,13 @@ function openSettings() {
     store.saveSettings(); applySettings(); showWarning()
     if (reopen) { d.close(); openSettings() }
   }
-  const select = <K extends 'decimals' | 'rounding' | 'theme' | 'size' | 'lang' | 'angle' | 'align' | 'taxDecimals' | 'taxRounding' | 'weekend'>(k: K, label: TKey, options: [string, string][]) =>
+  const select = <K extends 'decimals' | 'rounding' | 'theme' | 'size' | 'lang' | 'angle' | 'align' | 'taxDecimals' | 'taxRounding' | 'weekend' | 'pad' | 'hand'>(k: K, label: TKey, options: [string, string][]) =>
     h('label', { class: 'set' }, t(label), h('select', { id: 's-' + k, onchange: (e: Event) => {
       const v = (e.target as HTMLSelectElement).value
       Object.assign(s, { [k]: k === 'decimals' || k === 'taxDecimals' ? Number(v) : v })
       change(k === 'lang')
     } }, ...options.map(([v, l]) => h('option', { value: v, selected: String(s[k]) === v }, l))))
-  const check = (k: 'fixed' | 'group' | 'vibrate' | 'popup' | 'full', label: TKey) =>
+  const check = (k: 'money' | 'fixed' | 'group' | 'vibrate' | 'popup' | 'full', label: TKey) =>
     h('label', { class: 'set' }, t(label), h('input', { type: 'checkbox', id: 's-' + k, checked: s[k], onchange: (e: Event) => { s[k] = (e.target as HTMLInputElement).checked; change(); if (k === 'full') fullScreen() } }))
   const file = h('input', { type: 'file', accept: '.json,application/json,text/plain', hidden: true, onchange: async () => {
     const f = file.files?.[0]
@@ -614,7 +655,7 @@ function openSettings() {
     h('div', { class: 'btns', style: 'margin-top:8px' }, btn(t('constants'), () => { d.close(); openExtensions('constants') }), btn(t('actions'), () => { d.close(); openExtensions('actions') }), btn(t('ownFunctions'), () => { d.close(); openFunctions() }), btn(t('templates'), () => { d.close(); openTemplates() })),
     h('h3', {}, t('calculation')),
     select('decimals', 'decimals', places(10)), select('rounding', 'rounding', roundings),
-    check('fixed', 'fixed'), check('group', 'group'),
+    check('money', 'moneyPlaces'), check('fixed', 'fixed'), check('group', 'group'),
     select('align', 'align', [['left', t('alignleft')], ['right', t('alignright')]]),
     select('angle', 'angle', [['rad', t('rad')], ['deg', t('deg')]]),
     select('weekend', 'weekend', [['satsun', t('satsun')], ['frisat', t('frisat')], ['sun', t('sun')], ['fri', t('fri')]]),
@@ -629,6 +670,8 @@ function openSettings() {
     select('lang', 'language', [['ar', 'العربية'], ['en', 'English']]),
     select('theme', 'theme', [['auto', t('auto')], ['light', t('light')], ['dark', t('dark')]]),
     select('size', 'fontSize', [['small', t('small')], ['medium', t('medium')], ['large', t('large')]]),
+    select('pad', 'padHeight', [['small', t('padsmall')], ['medium', t('padmedium')], ['large', t('padlarge')]]),
+    select('hand', 'hand', [['off', t('handoff')], ['right', t('handright')], ['left', t('handleft')]]),
     check('vibrate', 'vibrate'), check('popup', 'popup'), ...(document.fullscreenEnabled ? [check('full', 'full')] : []),
     h('h3', {}, t('backup')), h('p', {}, t('backupHint')),
     h('div', { class: 'btns', style: 'margin-top:0' },
@@ -880,6 +923,20 @@ function face(tag: 'b' | 'i', a: Act | null) {
   const small = tag === 'b' && label.length > 3 ? `font-size:${Math.max(12, 78 / label.length).toFixed(1)}px` : undefined
   return a?.icon ? h(tag, { html: icon(a.icon) }) : h(tag, { style: small }, label)
 }
+const tip = h('div', { id: 'tip', hidden: true, 'aria-hidden': 'true' })
+document.body.append(tip)
+let hinted: HTMLElement | null = null
+function hint(key: HTMLElement | null, text = '') {
+  hinted?.classList.remove('hover')
+  hinted = key
+  tip.hidden = !key
+  if (!key) return
+  key.classList.add('hover')
+  tip.textContent = text
+  const r = key.getBoundingClientRect(), half = tip.offsetWidth / 2
+  tip.style.left = Math.max(half + 4, Math.min(innerWidth - half - 4, r.left + r.width / 2)) + 'px'
+  tip.style.top = r.top - 8 + 'px'
+}
 function keyButton(codes: KeyDef, i: number, split: number) {
   const [tap, up, down] = codes.map(resolve)
   const main = tap ?? { label: '', run: () => {} }
@@ -903,8 +960,10 @@ function keyButton(codes: KeyDef, i: number, split: number) {
   b.addEventListener('pointermove', e => {
     if (!active) return
     const dy = e.clientY - y, was = dir
-    sideways = Math.abs(e.clientX - x) > 18
-    dir = Math.abs(dy) < 18 || Math.abs(dy) < Math.abs(e.clientX - x) ? 0 : dy < 0 && up ? -1 : dy > 0 && down ? 1 : 0
+    // A pen is precise: a shorter stroke is enough. Once a direction is chosen, a small wobble doesn't undo it.
+    const dx = Math.abs(e.clientX - x), far = (e.pointerType === 'pen' ? 11 : 15) - (dir ? 5 : 0)
+    sideways = dx > 18
+    dir = Math.abs(dy) < far || Math.abs(dy) < dx * (dir ? .6 : .8) ? 0 : dy < 0 && up ? -1 : dy > 0 && down ? 1 : 0
     if (dir !== was) showFace(dir < 0 ? up! : dir > 0 ? down! : main)
     b.classList.toggle('up', dir < 0)
     b.classList.toggle('dn', dir > 0)
@@ -918,6 +977,9 @@ function keyButton(codes: KeyDef, i: number, split: number) {
     ta.focus({ preventScroll: true })
   })
   b.addEventListener('pointercancel', stop)
+  // The pen above a key, before it touches
+  b.addEventListener('pointerenter', e => { if (e.pointerType === 'pen' && !e.buttons) hint(b, [up && '↑ ' + names[1], names[0], down && '↓ ' + names[2]].filter(Boolean).join('   ')) })
+  for (const ev of ['pointerleave', 'pointerdown', 'pointercancel']) b.addEventListener(ev, () => hint(null))
   // Pointer events above do the work; this is for keyboards and screen readers
   b.addEventListener('click', e => { if (e.detail === 0) main.run() })
   return b
@@ -963,6 +1025,7 @@ pad.addEventListener('pointerup', e => {
 })
 
 function renderPad() {
+  hint(null)
   pad.hidden = mode !== 'keys'
   const list = enabled(), p = list.find(x => x.id === padId) ?? list[0]
   padId = p.id
@@ -1219,7 +1282,10 @@ function layout() {
   setVar('--vh', mode === 'keys' && (switching || stray) ? tallest : now)
   const room = mode !== 'abc' ? 0 : !told ? k : switching ? Math.max(0, k - (tallest - now)) : 0
   setVar('--room', room)
-  if (k) setVar('--pad', k); else document.documentElement.style.removeProperty('--pad')
+  // Large leaves the note where it is when switching between 123 and ABC; the others leave it more room
+  const size = store.settings.pad
+  if (size !== 'large') setVar('--pad', Math.round(Math.min(size === 'small' ? 244 : 304, Math.max(tallest, now) * .5)))
+  else if (k) setVar('--pad', k); else document.documentElement.style.removeProperty('--pad')
   under.hidden = !room
   under.textContent = told ? '' : t('showKeyboard')
 }
