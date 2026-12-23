@@ -31,6 +31,14 @@ export const ON = plain('على')
 export const PERCENT = list('بالمئة بالمائة percent')
 export const CENTS = list('سنت سنتا cent cents')
 
+/** Month names, as "3 نيسان" and "April 3" */
+export const MONTHS = table(...([['january jan يناير جانفي', 'كانون_الثاني كانون_ثاني كانون_تاني كانون_التاني'], ['february feb فبراير شباط فيفري'], ['march mar مارس آذار'], ['april apr أبريل ابريل إبريل نيسان أفريل'], ['may مايو أيار نوار'], ['june jun يونيو يونيه حزيران جوان'],
+  ['july jul يوليو يوليه تموز جويلية'], ['august aug أغسطس آب أوت'], ['september sep sept سبتمبر أيلول'], ['october oct أكتوبر', 'تشرين_الأول تشرين_أول'], ['november nov نوفمبر', 'تشرين_الثاني تشرين_ثاني تشرين_تاني تشرين_التاني'], ['december dec ديسمبر', 'كانون_الأول كانون_أول']]
+  .map((w, i): [number, string] => [i + 1, w.join(' ')])))
+/** "5 أيام عمل" */
+export const WORK = list('عمل شغل دوام')
+export const AGE = list('عمر عمري عمره عمرها عمرك العمر مواليد مولود مولودة ولد ولدت انولد انولدت خلق خلقت خلقان born birthday age aged')
+
 export type Unit = 'day' | 'week' | 'month' | 'year'
 export const UNITS = table<Unit>(['day', 'day days يوم يوما أيام'], ['week', 'week weeks أسبوع أسبوعا أسابيع'],
   ['month', 'month months شهر شهرا أشهر شهور'], ['year', 'year years سنة سنوات سنين عام عاما أعوام'])

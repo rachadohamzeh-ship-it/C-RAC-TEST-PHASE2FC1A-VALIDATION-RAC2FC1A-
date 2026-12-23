@@ -1,7 +1,8 @@
 // Calculation engine: turns the lines of a note into results. No DOM access.
 import Decimal from 'decimal.js'
 import type { Rates } from './rates'
-import { BARE, BASES, CENTS, CLOCK, CLOCK_PAIRS, CLOCK_SHORT, CURRENCIES, CURRENCY_PAIRS, DURING, EVERY, FRACTIONS, HALF_DAY, HOW_MUCH, INTO, LEFT_OVER, LISTS, MEASURE_PAIRS, MEASURES, NUMBERS, OF, ON, OPERATORS, PAIRS, PARTS, PER, PERCENT, PERIODS, plain, SCALES, SHORT_SCALES, SHY, SPAN, TEMPERATURES, THREE, TILL, TODAY, UNITS, UNKNOWN, type Unit } from './words'
+import { cityTime } from './cities'
+import { AGE, BARE, BASES, CENTS, CLOCK, CLOCK_PAIRS, CLOCK_SHORT, CURRENCIES, CURRENCY_PAIRS, DURING, EVERY, FRACTIONS, HALF_DAY, HOW_MUCH, INTO, LEFT_OVER, LISTS, MEASURE_PAIRS, MEASURES, MONTHS, NUMBERS, OF, ON, OPERATORS, PAIRS, PARTS, PER, PERCENT, PERIODS, plain, SCALES, SHORT_SCALES, SHY, SPAN, TEMPERATURES, THREE, TILL, TODAY, UNITS, UNKNOWN, WORK, type Unit } from './words'
 
 const D = Decimal.clone({ precision: 34, maxE: 5000, minE: -5000 })
 export type Num = Decimal
@@ -12,6 +13,8 @@ export interface Format { decimals: number; rounding: Rounding; fixed: boolean; 
 export type ErrorCode = 'syntax' | 'ref' | 'cycle' | 'math' | 'many' | 'none' | 'any' | 'lost' | 'rate' | 'mixed'
 export type SpanKind = 'num' | 'op' | 'ref' | 'name' | 'fn' | 'text' | 'comment' | 'subtotal' | 'box'
 export interface Span { start: number; end: number; kind: SpanKind }
+/** Saturday and Sunday; 0 is Sunday */
+const WEEKEND: readonly number[] = [6, 0]
 export interface Row {
   value: Num | null
   /** a date, as days since 1970; a number of days between two dates; a time, in seconds. None is added to plain numbers in totals */
@@ -34,6 +37,12 @@ export interface Row {
   digital: boolean
   /** the sum as it was understood, when it was written in words */
   read: string | null
+  /** an age or the time in a city: not an amount, so never in a total */
+  aside: boolean
+  /** more about such a result */
+  detail: string[]
+  /** changes by the minute */
+  live: boolean
 }
 /** `time`: the note counts nothing but times, so the total is one too */
 export interface Result { rows: Row[]; total: Num; count: number; time: boolean; /** currency of the total, if lines in several were converted */ currency: string | null; /** several currencies that can't be added up */ mixed: boolean }
@@ -46,6 +55,14 @@ interface Token {
   value?: Num
   /** "3 weeks": what is counted, when added to a date */
   unit?: Unit
+  /** "5 أيام عمل": skips the weekend */
+  work?: boolean
+  /** a number of days, not an amount */
+  days?: boolean
+  /** "30 بالساعة", "25 باليوم": what it is paid for */
+  per?: 'hour' | Unit
+  /** a date without a year */
+  yearless?: boolean
   /** "3 hours": seconds in one of what is counted */
   clock?: number
   /** "100 USD", "3 كيلو": what the number counts */
@@ -245,6 +262,8 @@ const key = (name: string) => name.trim().replace(/\s+/g, ' ').toLowerCase()
 
 type Target = { value: Num } | { line: number } | { param: number } | { user: Compiled }
 class Names {
+  /** which days are off, for "أيام عمل" */
+  weekend: readonly number[] = WEEKEND
   private map = new Map<string, Target>()
   private longest = 1
   set(name: string, target: Target) {
@@ -471,8 +490,52 @@ function intoAt(s: string, at: number, names: Names): { into: NonNullable<Token[
   }
   return cur && { into: { cur: cur.cur, soft: joined || word.w === 'in' }, end: cur.end }
 }
+/** Reads "3 نيسان", "12 كانون الأول 2026", "April 3, 2026". Without a year it is in this one. */
+function namedDate(s: string, at: number, now: number, names: Names): { day: number | null; end: number; yearless: boolean } | null {
+  if (/[\p{L}\p{N}.,/$]$/u.test(s.slice(0, at))) return null
+  const month = (at: number) => {
+    const one = wordAt(s, at, names)
+    if (!one) return null
+    const next = wordAt(s, skip(s, one.end), names), both = next && MONTHS.get(plain(one.w + '_' + next.w))
+    const n = both ?? MONTHS.get(one.w)
+    return n ? { n, end: both ? next!.end : one.end } : null
+  }
+  let d: number, m: { n: number; end: number } | null, end: number
+  const first = exec(/(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+|من\s+)?/iuy, s, at)
+  if (first) {
+    m = month(at + first[0].length)
+    if (!m) return null
+    d = Number(first[1]); end = m.end
+  } else {
+    // "نيسان 300" is more likely the bill for April; "April 3" is a date
+    m = /^[a-z]/i.test(s.slice(at)) ? month(at) : null
+    const day = m && exec(/\.?\s+(\d{1,2})(?:st|nd|rd|th)?(?![\p{L}\d]|[.,:]\d|\s*[*/%$€^])/iuy, s, m.end)
+    if (!day || currencyAt(s, skip(s, m!.end + day[0].length), names)) return null
+    d = Number(day[1]); end = m!.end + day[0].length
+  }
+  if (d < 1 || d > 31) return null
+  const year = exec(/\s*,?\s*(?:(?:سنة|عام)\s+)?((?:19|20)\d\d)(?![\p{L}\d]|[.,:]\d|\s*[*/%$€^])/uy, s, end), dated = year && !currencyAt(s, skip(s, end + year[0].length), names)
+  return { day: dayNumber(dated ? Number(year[1]) : makeDate(now).getUTCFullYear(), m!.n, d), end: dated ? end + year[0].length : end, yearless: !dated }
+}
+/** The same day a year later or earlier, for dates written without a year */
+const yearOn = (day: number, by: number) => shiftDate(new D(day), new D(by), 'year').toNumber()
+const isWeekend = (day: number, weekend: readonly number[]) => weekend.includes(((day + 4) % 7 + 7) % 7)
+/** Working days from one date to another, both included */
+function workdays(from: number, to: number, weekend: readonly number[]): number {
+  const days = to - from + 1, rest = days % 7
+  let n = (days - rest) / 7 * (7 - weekend.length)
+  for (let k = 0; k < rest; k++) if (!isWeekend(to - k, weekend)) n++
+  return n
+}
+function shiftWork(date: Num, by: Num, weekend: readonly number[]): Num {
+  if (!by.isInteger() || by.abs().gt(1e5)) throw new CalcError('math')
+  let day = date.toNumber(), left = by.abs().toNumber()
+  const step = by.isNeg() ? -1 : 1
+  while (left > 0) { day += step; if (!isWeekend(day, weekend)) left-- }
+  return shiftDate(new D(day), new D(0))
+}
 /** Reads 22/12/2026, 22-12-2026, 2026-12-22. `day` is null for one that doesn't exist. `typed`: in a sum, where "/" also divides. */
-function dateAt(s: string, at: number, now: number, names: Names, typed = false): { day: number | null; end: number } | null {
+function dateAt(s: string, at: number, now: number, names: Names, typed = false): { day: number | null; end: number; yearless?: boolean } | null {
   const of = (d: string, m: string, y: string, length: number) => ({ day: dayNumber(Number(y), Number(m), Number(d)), end: at + length })
   let m = exec(DATE, s, at) ?? exec(/(?<![\d.])(\d{1,2})-(\d{1,2})-(\d{4})(?![\d-])/y, s, at)
   if (m) return of(m[1], m[2], m[3], m[0].length)
@@ -480,7 +543,8 @@ function dateAt(s: string, at: number, now: number, names: Names, typed = false)
   // the "/" key puts spaces around itself
   if ((m = exec(/(?<![\d./]\s*)(\d{1,2}) *\/ *(\d{1,2}) *\/ *((?:19|20)\d\d)(?=\s*[-+]\s*[^\s])(?!\d)/y, s, at)) && dayNumber(Number(m[3]), Number(m[2]), Number(m[1])) !== null) return of(m[1], m[2], m[3], m[0].length)
   if ((m = exec(/(?<![\d./])(\d{1,2})\/(\d{1,2})\/(\d\d)(?=\s*[-+]\s*\d*\s*(?:يوم|أيام|شهر|أشهر|شهور|أسبوع|أسابيع|سنة|سنين|سنوات|day|week|month|year))/y, s, at))) return of(m[1], m[2], '20' + m[3], m[0].length)
-  if (typed) return null
+  const named = namedDate(s, at, now, names)
+  if (named || typed) return named
   const word = wordAt(s, at, names), away = word && TODAY.get(word.w)
   return word && away !== undefined ? { day: now + away!, end: word.end } : null
 }
@@ -538,14 +602,29 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
     spans.push({ start: i, end, kind: 'op' })
     i = end
   }
+  /** "5 أيام عمل من 24/12/2026", "45 days after April 3" */
+  const fromDate = () => {
+    const count = tokens.at(-1)!, m = /^\s*(?:من|بعد|from|after)\s+/i.exec(s.slice(i)), date = m && tokens.length === 1 ? dateAt(s, i + m[0].length, now, names) : null
+    if (!date) return
+    tokens.pop(); gap = false
+    phrase([{ t: 'date', value: new D(date.day ?? NaN) }, sym('+'), { t: 'num', value: count.value, unit: count.unit, work: count.work }], date.end)
+  }
   const sym = (op: string) => ({ t: 'op' as const, op, said: true })
   const setEvery = (p: Part) => { if (!every) every = pay.every = p; else if (p.unit !== every.unit) pay.second ??= p }
+  /** The days between two dates; without a year the second one comes after the first */
+  type Piece = Omit<Token, 'start' | 'end' | 'gap'>
+  const inOrder = (a: Piece, b: Piece): [Piece, Piece] => {
+    if (!b.value!.lt(a.value!)) return [a, b]
+    if (b.yearless) return [a, { ...b, value: new D(yearOn(b.value!.toNumber(), 1)) }]
+    return [b, a]
+  }
+  const apart = (a: Piece, b: Piece): Piece[] => { const [x, y] = inOrder(a, b); return [y, sym('-'), x] }
   /** a plain number or a "$1" */
   const item = (at: number): { token: Omit<Token, 'start' | 'end' | 'gap'>; end: number } | null => {
     const ref = exec(REF, s, at)
     if (ref) return { token: { t: 'ref', line: Number(ref[1]) - 1 }, end: at + ref[0].length }
     const date = dateAt(s, at, now, names)
-    if (date) return { token: { t: 'date', value: new D(date.day ?? NaN) }, end: date.end }
+    if (date) return { token: { t: 'date', value: new D(date.day ?? NaN), yearless: date.yearless }, end: date.end }
     const m = exec(NUM_GROUPED, s, at) ?? exec(NUM, s, at)
     if (!m) return null
     const scale = scaleAt(s, at + m[0].length, names)
@@ -556,7 +635,16 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
     let m: RegExpExecArray | null
     if ((m = exec(SPACE, s, i))) { i += m[0].length; continue }
     const date = dateAt(s, i, now, names, true)
-    if (date) { add({ t: 'date', value: new D(date.day ?? NaN) }, date.end, 'num'); continue }
+    if (date) {
+      const lastWord = /(?:^|\s)(?:إلى|الى|حتى|لحد|لغاية|to|until|till)\s+$/i.test(s.slice(0, i)), start = tokens.at(-1)
+      // "من 3 نيسان إلى 12 حزيران"
+      if (lastWord && tokens.length === 1 && start?.t === 'date' && !start.today && /^\s*(?:كم\s+يوم\S*)?[\s?؟.]*$/.test(s.slice(date.end))) {
+        const b = { t: 'date' as const, value: new D(date.day ?? NaN), yearless: date.yearless }
+        tokens.pop(); gap = false
+        phrase(apart(start, b), date.end); continue
+      }
+      add({ t: 'date', value: new D(date.day ?? NaN), yearless: date.yearless }, date.end, 'num'); continue
+    }
     // "22/12/2026 + سنة وشهرين"
     const sign = tokens.at(-1), base = tokens.at(-2)
     if (base?.t === 'date' && !gap && (sign?.op === '+' || sign?.op === '-')) {
@@ -664,7 +752,7 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
         if (to) { add({ t: 'op', op: 'to', into: { cur: to.cur } }, to.end, 'op'); continue }
       }
       if (LEFT_OVER.has(bare) && (pay.asked || /^\s*[?؟]?\s*$/.test(rest))) pay.left = true
-      if (bare === 'بالساعه' || bare === 'للساعه' || bare === 'hourly') { pay.hourly = true; text(end); continue }
+      if (bare === 'بالساعه' || bare === 'للساعه' || bare === 'hourly') { pay.hourly = true; if (last?.t === 'num' && !s.slice(last.end, i).replace(/[\p{L}$€£\s]/gu, '')) last.per = 'hour'; text(end); continue }
       if (DURING.has(bare)) {
         const from = skip(s, end), long = clockAt(s, from, names), n = long ? null : exec(NUM, s, from) ?? null, said = n || long ? null : numberAt(s, from, names)
         const unit = long ? null : wordAt(s, skip(s, n ? from + n[0].length : said ? said.end : from), names), size = unit && (CLOCK.get(unit.w) ?? (n ? undefined : CLOCK_PAIRS.get(unit.w)))
@@ -679,13 +767,28 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
         if (items.length > 1) { phrase([{ t: 'fn', fn: list }, sym('('), ...items.flatMap((x, k) => k ? [sym(','), x] : [x]), sym(')')], stop); continue }
       }
       // "الفرق بين 500 و 350", "كم يوم بين 1/1/2026 و 22/12/2026"
-      const between = /^(?:ال)?فرق\s+بين\s+/.exec(here) ?? /^(?:يوم|يوما|أيام)\s+بين\s+/.exec(here)
+      const between = /^(?:ال)?فرق\s+بين\s+/.exec(here) ?? /^(?:يوم|يوما|أيام|days?)\s+(?:(?:عمل|شغل|دوام)\s+)?(?:بين|between)\s+/iu.exec(here) ?? /^(?:workdays?|weekdays|(?:business|working)\s+days?)\s+between\s+/i.exec(here)
       if (between) {
-        const a = item(i + between[0].length), b = a && item(a.end + (/^\s*و\s*/.exec(s.slice(a.end))?.[0].length ?? 0))
-        if (b && a.token.t === b.token.t && a.token.t === 'date') { const [x, y] = a.token.value!.gt(b.token.value!) ? [a, b] : [b, a]; phrase([x.token, sym('-'), y.token], b.end); continue }
+        const a = item(i + between[0].length), b = a && item(a.end + (/^\s*(?:و|and\s)\s*/i.exec(s.slice(a.end))?.[0].length ?? 0))
+        if (b && a.token.t === b.token.t && a.token.t === 'date') {
+          const [x, y] = inOrder(a.token, b.token)
+          if (/عمل|شغل|دوام|week|work|business/i.test(between[0]) && x.value!.isFinite() && y.value!.isFinite()) phrase([{ t: 'num', value: new D(workdays(x.value!.toNumber(), y.value!.toNumber(), names.weekend)), days: true }], b.end)
+          else phrase([y, sym('-'), x], b.end)
+          continue
+        }
         if (b && a.token.t !== 'date' && b.token.t !== 'date') { phrase([{ t: 'fn', fn: 'abs' }, sym('('), a.token, sym('-'), b.token, sym(')')], b.end); continue }
       }
-      // "بعد 45 يوم من 22/12/2026"
+      // "كم يوم حتى 1/1/2027", "كم باقي لـ 3 نيسان", "كم يوم مضى منذ 5 أيار"
+      const wait = !last && (/^(?:(?:يوم|يوما|أيام)\s+(?:(?:باقي|بقي|ضايل)\s+)?(?:حتى|إلى|الى|لحد|ل(?:ـ)?)|(?:باقي|بقي|ضايل)\s+(?:(?:يوم|أيام)\s+)?(?:حتى|إلى|الى|لحد|ل(?:ـ)?)|days?\s+(?:until|till|to))\s*(?=[\d\p{L}])/iu.exec(here) ?? (/^(?:(?:يوم|يوما|أيام)\s+(?:(?:مضى|مرّ?|صار)\s+)?(?:منذ|من)|days?\s+since)\s+/iu.exec(here)))
+      if (wait) {
+        const to = dateAt(s, i + wait[0].length, now, names), since = /(?:منذ|من|since)\s+$/i.test(wait[0])
+        if (to && to.day !== null && (pay.asked || /^d/i.test(here))) {
+          const day = to.yearless && (since ? to.day > now : to.day < now) ? yearOn(to.day, since ? -1 : 1) : to.day
+          const a: Piece = { t: 'date', value: new D(day) }, b: Piece = { t: 'date', value: new D(now) }
+          phrase(since ? [b, sym('-'), a] : [a, sym('-'), b], to.end); continue
+        }
+      }
+      // "بعد 45 يوم من 22/12/2026", "5 أيام عمل من 24/12/2026"
       if ((bare === 'بعد' || bare === 'قبل') && !last) {
         const span = spanAt(s, end, names), of = span && wordAt(s, skip(s, span.end), names), date = of && OF.has(of.w) ? dateAt(s, skip(s, of.end), now, names) : null, parts = span && wholeParts(span.parts)
         if (date && parts) { phrase([{ t: 'date', value: new D(date.day ?? NaN) }, ...parts.flatMap(({ n, unit }) => [sym(bare === 'بعد' ? '+' : '-'), { t: 'num' as const, value: n, unit }])], date.end); continue }
@@ -736,7 +839,7 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
       const often = EVERY.has(bare) ? spanAt(s, end, names) : null, adverb = PERIODS.get(bare)
       const within = bare === 'في' && next?.w.startsWith('ال') ? UNITS.get(next.w.slice(2)) : undefined
       if (often && (bare !== 'a' || !often.value) && !often.parts[0].n.isZero()) { setEvery(often.parts[0]); text(often.end); continue }
-      if (adverb || within) { setEvery({ n: new D(1), unit: (adverb ?? within)! }); text(within ? next!.end : end); continue }
+      if (adverb || within) { setEvery({ n: new D(1), unit: (adverb ?? within)! }); if (last?.t === 'num' && !s.slice(last.end, i).replace(/[\p{L}$€£\s]/gu, '')) last.per = adverb ?? within!; text(within ? next!.end : end); continue }
       // "على مدى سنتين", "لمدة 3 أشهر", "لسنتين"
       if (!arithmetic) {
         const soft = bare[0] === 'ل' && (PAIRS.has(bare.slice(1)) || UNITS.has(bare.slice(1)))
@@ -749,7 +852,13 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
       if (TODAY.has(bare) && (TODAY.get(bare) === 0 || last?.op || /^\s*[-+]/.test(rest) || /^\s*(?:زائد|ناقص)\s/.test(rest))) { add({ t: 'date', value: new D(now + TODAY.get(bare)!), today: true }, end, 'num'); continue }
       // "15% of 490"
       if ((OF.has(bare) || bare === ON) && last?.op === '%' && !gap) { add({ t: 'op', op: 'of' }, end, 'op'); continue }
-      if (unit && last && !gap && !last.unit && (last.t === 'num' || last.t === 'ref' || last.t === 'name')) { last.unit = unit; last.end = end; last.shy = false; noun(end); continue }
+      if (last?.t === 'num' && !gap && !last.unit && !last.cur) {
+        const work = /^(?:workdays?|weekdays?|(?:business|working)\s+days?)(?!\p{L})/iu.exec(here)
+        if (work) { last.unit = 'day'; last.work = true; last.end = i + work[0].length; text(last.end); fromDate(); continue }
+      }
+      // "30 hours at 20"
+      if (bare === 'at' && last && (last.clock || last.unit) && /^\s*\$?\d+(?:\.\d+)?(?!\s*(?:am|pm)|[\d:])/i.test(rest)) { gap = false; add({ t: 'op', op: '*' }, end, 'op'); continue }
+      if (unit && last && !gap && !last.unit && (last.t === 'num' || last.t === 'ref' || last.t === 'name')) { last.unit = unit; last.end = end; last.shy = false; noun(end); if (!WORK.has(wordAt(s, skip(s, i), names)?.w ?? '')) fromDate(); continue }
       // "+ شهر", "+ شهرين"
       const one = unit ?? PAIRS.get(bare)
       if (one && !gap && (last?.op === '+' || last?.op === '-') && tokens.at(-2)?.t === 'date') { add({ t: 'num', value: new D(unit ? 1 : 2), unit: one }, end, 'num'); continue }
@@ -761,6 +870,7 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
       }
       // "قهوة ب5"
       if (/^ب\u0640*\d/.test(s.slice(i))) { text(i + /^ب\u0640*/.exec(s.slice(i))![0].length); continue }
+      if (WORK.has(bare) && last?.unit === 'day' && !s.slice(last.end, i).trim()) { last.work = true; text(end); fromDate(); continue }
       const op = bare === ON ? '/' : OPERATORS.get(bare)
       if (op) { add({ t: 'op', op, said: true, near: bare === ON }, end, 'op'); continue }
       const part = fractionAt(s, i, names)
@@ -790,6 +900,12 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
       noun(end); continue
     }
     const c = s[i]
+    // "$30/hour", "25 / يوم"
+    if (c === '/' && before && (isValue(before) || before.op === ')') && (m = exec(/\/\s*(?:ال)?(\p{L}+)(?![\p{L}\p{N}(])/uy, s, i))) {
+      const w = plain(m[1]), unit = UNITS.get(w)
+      if (CLOCK.get(w) === 3600) { pay.hourly = true; if (before.t === 'num') before.per = 'hour'; text(i + m[0].length); continue }
+      if (unit) { setEvery({ n: new D(1), unit }); if (before.t === 'num') before.per = unit; text(i + m[0].length); continue }
+    }
     if (c === '∛') { add({ t: 'fn', fn: 'cbrt', bare: true }, i + 1, 'fn'); continue }
     if (c === '*' && s[i + 1] === '*') { add({ t: 'op', op: '^' }, i + 2, 'op'); continue }
     // "%10 من 200"
@@ -938,7 +1054,7 @@ function settleSaid(tokens: Token[], spans: Span[], pay: Pay): Token[] {
   if (every && !tokens.some(t => t.span)) {
     // "25 باليوم 22 يوم"
     const long = tokens.filter(t => t.unit && t.t === 'num'), rest = tokens.filter(t => isValue(t) && !t.unit)
-    if (long.length === 1 && rest.length && !tokens.some(t => t.op && !t.said)) { long[0].span = { parts: [{ n: long[0].value!, unit: long[0].unit! }], value: long[0].value!, soft: false }; long[0].said = true }
+    if (long.length === 1 && rest.length && !tokens.some(t => t.op === '*') && !tokens.some(t => t.op && !t.said)) { long[0].span = { parts: [{ n: long[0].value!, unit: long[0].unit! }], value: long[0].value!, soft: false }; long[0].said = true }
     // "1200 بالسنة كم بالشهر"
     else if (pay.second && pay.asked && tokens.length === 1) {
       const [a, b] = PER[every.unit][pay.second.unit], at = { start: tokens[0].end, end: tokens[0].end, gap: false, said: true }
@@ -1075,6 +1191,7 @@ function trimTokens(tokens: Token[]): Token[] {
 }
 
 interface Env {
+  weekend?: readonly number[]
   lookup(line: number): Val
   /** counted values of lines from..to; times if there is nothing else */
   range(from: number, to: number): { all: Num[]; time: boolean; cur?: string | null; mixed?: boolean }
@@ -1090,7 +1207,7 @@ interface Env {
 }
 
 /** A number, a date (days since 1970), a number of days or a time (seconds). `pct`, `unit` and `clock` tell how it was written. */
-interface Val { v: Num; date?: boolean; days?: boolean; time?: boolean; clock?: number; cur?: string; /** the currency of one side of a product */ weak?: boolean; /** converted, so the result names its currency */ shown?: boolean; base?: number; pct?: boolean; unit?: Unit }
+interface Val { v: Num; date?: boolean; days?: boolean; time?: boolean; clock?: number; cur?: string; /** the currency of one side of a product */ weak?: boolean; /** converted, so the result names its currency */ shown?: boolean; base?: number; pct?: boolean; unit?: Unit; work?: boolean; per?: 'hour' | Unit }
 
 export interface UserFunction { name: string; params: string[]; body: string }
 interface Compiled { params: string[]; tokens(): Token[] }
@@ -1155,6 +1272,16 @@ function evaluate(tokens: Token[], env: Env): Val {
   const foreign = (a: Val, b: Val) => !!a.cur && !!b.cur && !a.weak && !b.weak && areForeign(a.cur, b.cur)
   const product = (a: Val, b: Val): Val => {
     if (a.date || b.date || (a.time && b.time)) throw new CalcError('syntax')
+    // "30 ساعة × 20 بالساعة", "8:30 إلى 17:15 × 15 بالساعة", "3 أسابيع × 25 باليوم"
+    const pay = a.per && !b.per ? a : b.per && !a.per ? b : null, long = pay === a ? b : a
+    if (pay) {
+      const keep = { cur: pay.cur, weak: pay.weak, shown: pay.shown }
+      if (pay.per === 'hour') {
+        if (long.time || long.clock) return { v: tidy(seconds(long).div(3600).mul(pay.v)), ...keep }
+        if (long.unit) throw new CalcError('syntax')
+      } else if (long.unit) { const [x, y] = PER[pay.per!][long.unit]; return { v: tidy(long.v.mul(x).div(y).mul(pay.v)), ...keep } }
+      else if (long.time || long.clock) throw new CalcError('syntax')
+    }
     return { v: tidy(a.v.mul(b.v)), time: a.time || b.time, unit: a.unit ?? b.unit, clock: a.clock ?? b.clock, ...(a.cur && b.cur && a.cur !== b.cur ? {} : { cur: a.cur ?? b.cur, weak: true }) }
   }
   /** Brings two values that are compared or added to the same measure. */
@@ -1201,7 +1328,7 @@ function evaluate(tokens: Token[], env: Env): Val {
       } else if (left.date || r.date) {
         const [date, by] = left.date ? [left, r] : [r, left]
         if (by.pct || by.time || by.clock || (r.date && sign < 0)) throw new CalcError('syntax')
-        left = { v: shiftDate(date.v, by.v.mul(sign), by.unit), date: true }
+        left = { v: by.work ? shiftWork(date.v, by.v.mul(sign), env.weekend ?? WEEKEND) : shiftDate(date.v, by.v.mul(sign), by.unit), date: true }
       } else {
         // 200 + 10% = 220
         const other = !r.pct && foreign(left, r), x = r.pct ? { a: left.v, b: left.v.mul(r.v), time: !!left.time, unit: undefined } : sameKind(left, r)
@@ -1256,7 +1383,7 @@ function evaluate(tokens: Token[], env: Env): Val {
   function primary(): Val {
     const t = tokens[p++]
     if (!t) throw new CalcError('syntax')
-    if (t.t === 'num') return { v: t.value!, unit: t.unit, clock: t.clock, cur: t.cur }
+    if (t.t === 'num') return { v: t.value!, unit: t.unit, clock: t.clock, cur: t.cur, work: t.work, per: t.per, days: t.days }
     if (t.t === 'time') return { v: t.value!, time: true }
     if (t.t === 'date') return { v: t.value!, date: true }
     if (t.t === 'ref') return named(lookup(t.line!), t)
@@ -1456,15 +1583,85 @@ function constantNames(constants: Constant[]): Names {
   return names
 }
 
-export function compute(lines: string[], excluded: ReadonlySet<number>, constants: Constant[], angle: Angle = 'rad', functions: UserFunction[] = [], now = today(), rates: Rates = {}): Result {
+/** "$55" is 55 dollars when the note has no line 55: read as "55$". Line numbers of a sum with another line in it stay what they are. */
+function dollarsBehind(s: string, lines: number): string {
+  const line = (n: string) => /^\d+$/.test(n) && Number(n) <= lines
+  const all = [...s.matchAll(/\$(\d+(?:,\d{3})*(?:\.\d+)?)/g)]
+  if (!all.length || all.some(m => line(m[1]))) return s.replace(/\$(\d+(?:,\d{3})*\.\d+|\d{1,3}(?:,\d{3})+)(?![\d,])/g, '$1$$')
+  return s.replace(/\$(\d+(?:,\d{3})*(?:\.\d+)?)(\s*(?:k|K|M|bn|thousand|million|billion|ألف|آلاف|مليون|ملايين|مليار)(?![\p{L}\p{M}]))?/gu, (x, n: string, scale = '', at: number) =>
+    // sum($1, $9) is about lines
+    /[\p{L}\p{N}_]\s*\([^()]*$/u.test(s.slice(0, at)) ? x : n + scale + '$')
+}
+/** "عمري 15/3/1990": whole years, and the rest as detail. Under a year in months, under a month in days. */
+function ageOn(s: string, from: number, now: number, names: Names): { n: number; unit: string; detail: string[] } | null {
+  let said = false, born: number | null = null
+  for (let i = from; i < s.length;) {
+    const date = dateAt(s, i, now, names, true)
+    if (date) {
+      if (born !== null || date.day === null || date.yearless) return null
+      born = date.day; i = date.end; continue
+    }
+    const word = wordAt(s, i, names)
+    if (word) { said ||= AGE.has(word.w); i = word.end; continue }
+    if (!/[\s?؟.,()]/.test(s[i])) return null
+    i++
+  }
+  if (!said || born === null || born > now) return null
+  const a = makeDate(born), b = makeDate(now)
+  let months = (b.getUTCFullYear() - a.getUTCFullYear()) * 12 + b.getUTCMonth() - a.getUTCMonth()
+  if (shiftDate(new D(born), new D(months), 'month').gt(now)) months--
+  const years = Math.floor(months / 12), days = now - shiftDate(new D(born), new D(months), 'month').toNumber(), arabic = /[\u0600-\u06ff]/.test(s)
+  const word = (n: number, one: string, few: string, en: string) => arabic ? (n % 100 >= 3 && n % 100 <= 10 ? few : one) : n === 1 ? en : en + 's'
+  const parts: [number, string][] = [[years, word(years, 'سنة', 'سنوات', 'year')], [months % 12, word(months % 12, 'شهر', 'أشهر', 'month')], [days, word(days, 'يوم', 'أيام', 'day')]]
+  const first = parts.find(([n]) => n) ?? parts[2]
+  return { n: first[0], unit: first[1], detail: [parts.filter(([n]) => n).map(x => x.join(' ')).join(arabic ? ' و' : ', ') || first.join(' ')] }
+}
+/** "50 هي 25% من كم", "30 كم بالمئة من 120", "إذا 10 ب 20 فكم 50": two known amounts and a question. */
+function relation(s: string, from: number): { tokens: Token[]; spans: Span[] } | null {
+  const line = s.slice(from).replace(/[\s?؟.]+$/, ''), start = from
+  if (!/كم|قديش|what|بشو|how much/i.test(line)) return null
+  const N = '(\\d+(?:,\\d{3})*(?:\\.\\d+)?)\\$?', W = '(?:\\s+(\\p{L}[\\p{L}\\p{M}]*))?', IS = '(?:هي|هو|هم|تساوي|يساوي|بتساوي|بيساوي|is|are|=)', WHAT = '(?:ال)?(?:كم|قديش|what)', AS = '(?:مقابل|بـ?|لكل|يساوي|تساوي|بيساوي|is\\s+to|=)'
+  const run = (body: string) => new RegExp('^\\s*' + body + '$', 'iu').exec(line)
+  const token = (x: Partial<Token>): Token => ({ t: 'op', start, end: start, gap: false, said: true, ...x }), op = (op: string) => token({ op }), num = (v: Num | string) => token({ t: 'num', value: typeof v === 'string' ? number(v) : v })
+  const spans = [...line.matchAll(/\d[\d.,]*/g)].map((m): Span => ({ start: from + m.index, end: from + m.index + m[0].length, kind: 'num' }))
+  const done = (...tokens: Token[]) => ({ tokens, spans })
+  let m = run(`${N}${W}\\s*${IS}\\s*${N}\\s*%\\s*(?:من|of)\\s*${WHAT}`)
+  if (m) return done(num(m[1]), op('/'), num(number(m[3]).div(100)))
+  if ((m = run(`${N}\\s*%\\s*(?:من|of)\\s*${WHAT}\\s*${IS}\\s*${N}${W}`))) return done(num(m[2]), op('/'), num(number(m[1]).div(100)))
+  if ((m = run(`${N}${W}\\s*(?:${IS}\\s*)?(?:كم|قديش|what|what's)\\s*(?:بالمئة|بالمية|بالمائة|في المئة|%|percent|percentage)\\s*(?:من|of)\\s*${N}${W}`))) return done(num(m[1]), op('pct'), num(m[3]))
+  if ((m = run(`(?:كم|قديش|what)\\s*(?:بالمئة|بالمية|بالمائة|%|percent)\\s*(?:هي\\s+|هو\\s+|is\\s+)?${N}${W}\\s*(?:من|of)\\s*${N}${W}`))) return done(num(m[1]), op('pct'), num(m[3]))
+  if ((m = run(`${N}\\s+is\\s+to\\s+${N}\\s+as\\s+${N}\\s+is\\s+to\\s+what`))) return done(num(m[2]), op('*'), num(m[3]), op('/'), num(m[1]))
+  if ((m = run(`${N}\\s+is\\s+to\\s+${N}\\s+as\\s+what\\s+is\\s+to\\s+${N}`))) return done(num(m[1]), op('*'), num(m[3]), op('/'), num(m[2]))
+  const IF = '(?:(?:إذا|اذا|لو|if)\\s+)?(?:كان\\p{L}*\\s+)?', ASK = '(?:[,\\s]+ف?|\\s*,?\\s*)(?:كم|قديش)'
+  /** How many of the first measure one of the second is; null when they are different things */
+  const ratio = (a?: string, b?: string): Num | null => {
+    if (!a || !b) return new D(1)
+    const x = MEASURES.get(plain(a)), y = MEASURES.get(plain(b))
+    if (!x && !y) return new D(1)
+    return x && y && x[0] === y[0] ? new D(y[1]).div(x[1]) : null
+  }
+  // "إذا 3 كيلو ب 15 فكم كيلو ب 50"
+  if ((m = run(`${IF}${N}${W}\\s*${AS}\\s*${N}${W}${ASK}\\s+(\\p{L}{3,})\\s+(?:ب|مقابل)\\s*${N}${W}`)) && !/^(?:مقابل|يساوي|تساوي|سعر|ثمن)$/.test(m[5])) {
+    const r = ratio(m[2], m[5])
+    if (!r || !m[2]) return null
+    return done(num(m[1]), op('*'), num(m[6]), op('/'), num(tidy(number(m[3]).mul(r))))
+  }
+  m = run(`${IF}${N}${W}\\s*${AS}\\s*${N}${W}${ASK}\\s*(?:(?:مقابل|يساوي|تساوي|سعر|ثمن|حق|ل|ب)\\s*)?${N}${W}`) ?? run(`${IF}${N}${W}\\s*${AS}\\s*${N}${W}[,\\s]+(?:ف|و)?${N}${W}\\s*(?:ب|مقابل\\s*)?(?:كم|قديش)`)
+  if (!m) return null
+  const r = ratio(m[2], m[6])
+  return r && !number(m[1]).isZero() ? done(num(m[3]), op('/'), num(m[1]), op('*'), num(tidy(number(m[5]).mul(r)))) : null
+}
+export function compute(lines: string[], excluded: ReadonlySet<number>, constants: Constant[], angle: Angle = 'rad', functions: UserFunction[] = [], now = today(), rates: Rates = {}, { weekend = WEEKEND, clock = Date.now() }: { /** days off, 0 is Sunday */ weekend?: readonly number[]; /** this moment, in ms */ clock?: number } = {}): Result {
   const names = constantNames(constants), own = ownNames(functions, constants)
   const active = new Set<Compiled>(), calls = { n: 0 }
 
+  names.weekend = weekend
+  const asides: (Num | undefined)[] = []
   const parsed: Token[][] = []
   const equations: ({ name: string; left: Token[]; right: Token[]; key: string | null } | undefined)[] = []
   const rows: Row[] = lines.map((raw, i) => {
-    const row: Row = { value: null, kind: null, error: null, subtotal: false, excluded: excluded.has(i), intermediate: false, skipped: false, spans: [], solution: null, currency: null, base: null, digital: false, read: null }
-    const full = normalize(raw)
+    const row: Row = { value: null, kind: null, error: null, subtotal: false, excluded: excluded.has(i), intermediate: false, skipped: false, spans: [], solution: null, currency: null, base: null, digital: false, read: null, aside: false, detail: [], live: false }
+    const full = dollarsBehind(normalize(raw), lines.length)
     const cut = full.search(/;|\/\//)
     const s = cut < 0 ? full : full.slice(0, cut)
     let tokens: Token[] = []
@@ -1512,7 +1709,19 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
           return row
         }
       }
-      const question = priceQuestion(s, from)
+      const city = cityTime(s.slice(from), clock), age = city ? null : ageOn(s, from, now, names)
+      if (city || age) {
+        row.aside = true
+        row.detail = city ? city.detail : age!.detail
+        row.live = !!city?.live
+        if (city) row.kind = 'time'; else row.currency = age!.unit
+        asides[i] = new D(city ? city.seconds : age!.n)
+        row.spans.push({ start: from, end: s.length, kind: 'text' })
+        if (cut >= 0) row.spans.push({ start: cut, end: raw.length, kind: 'comment' })
+        parsed.push([])
+        return row
+      }
+      const question = priceQuestion(s, from) ?? relation(s, from)
       const a = question ? null : ASSIGN.exec(s.slice(from))
       const rhs = a && tokenize(s, from + a[0].length, names, own, now)
       if (a && rhs!.tokens.some(isValue)) {
@@ -1534,6 +1743,16 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
     return row
   })
 
+  // "$55" was read as "55$": colour it as one number
+  rows.forEach((row, i) => {
+    const s = normalize(lines[i])
+    if (dollarsBehind(s, lines.length) === s) return
+    for (const m of s.matchAll(/\$\d+(?:,\d{3})*(?:\.\d+)?/g)) {
+      const a = m.index, b = a + m[0].length
+      row.spans = row.spans.flatMap(x => x.end <= a || x.start >= b ? [x] : x.start < a ? [{ ...x }] : x.start === a ? [{ ...x, end: b }] : x.end > b ? [{ ...x, start: b }] : [])
+    }
+  })
+
   const state = new Uint8Array(lines.length) // 0 new, 1 running, 2 done
   /** a line that is only a date shows no result, but can be referred to */
   const dates: (Num | undefined)[] = []
@@ -1549,7 +1768,7 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
     if (r.solution && r.solution.roots.length > 1) throw new CalcError('many')
     return { v: r.value, date: r.kind === 'date', days: r.kind === 'days', time: r.kind === 'time', ...money[line] }
   }
-  const counts = (j: number, time = false) => rows[j].value !== null && rows[j].kind === (time ? 'time' : null) && !rows[j].excluded && !rows[j].intermediate && !rows[j].subtotal
+  const counts = (j: number, time = false) => !rows[j].aside && rows[j].value !== null && rows[j].kind === (time ? 'time' : null) && !rows[j].excluded && !rows[j].intermediate && !rows[j].subtotal
   /** Plain numbers among these lines, or the times if there are no numbers. */
   const counted = (lines: number[]) => {
     const numbers = lines.filter(j => counts(j)), times = numbers.length ? [] : lines.filter(j => counts(j, true))
@@ -1616,8 +1835,9 @@ export function compute(lines: string[], excluded: ReadonlySet<number>, constant
         row.solution = { name, ...found }
         row.value = found.roots[0]
         row.kind = 'roots'
-      } else if (parsed[i].length) {
-        const x = evaluate(parsed[i], { lookup, range, ans: ansFor(i), angle, rates, active, calls })
+      } else if (asides[i]) row.value = asides[i]!
+      else if (parsed[i].length) {
+        const x = evaluate(parsed[i], { weekend, lookup, range, ans: ansFor(i), angle, rates, active, calls })
         money[i] = { cur: x.cur, weak: x.weak, shown: x.shown, pct: x.pct }
         if (x.shown) row.currency = x.cur?.replace(/^(دزين|اونص|علب|ربط|قنين|كرتون|تنك|حب|قطع)ه$/, '$1ة') ?? null
         row.base = x.base ?? null

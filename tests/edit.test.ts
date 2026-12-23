@@ -48,6 +48,8 @@ test('references follow lines', () => {
   expect(f('5\n6\n$1+$2', '5\n$1+$2', [1])).toEqual(['5\n$1+$0', [], 0])
   expect(followLines('5100\n200\n$1+$2', '5\n100\n200\n$1+$2', new Set([0]), 2, '100')).toEqual({ text: '5\n100\n200\n$2+$3', excluded: new Set([1]), caret: 2 })
   expect(followLines('5100\n$1', '5\n100\n$1', new Set(), 2, '5100').text).toBe('5\n100\n$1')
+  // 3 dollars stay dollars when the note gets a third line
+  expect(f('5\n$3', '5\n$3\n')[0]).toBe('5\n3$\n')
   expect(f('5\n$1', '5\n$1\n', [0])).toEqual(['5\n$1\n', [0], 0])
   const lines = Array.from({ length: 9 }, () => '1').join('\n')
   expect(f(lines + '\n$9', '0\n' + lines + '\n$9', [], 22)).toEqual(['0\n' + lines + '\n$10', [], 23])

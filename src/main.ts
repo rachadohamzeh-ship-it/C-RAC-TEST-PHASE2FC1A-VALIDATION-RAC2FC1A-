@@ -30,7 +30,7 @@ let t = translator(store.settings.lang)
 let note: Note
 let result: Result
 let mode: 'keys' | 'abc' | 'hidden' = 'keys'
-const compute = (n: Pick<Note, 'text' | 'excluded'>) => computeLines(n.text.split('\n'), new Set(n.excluded), store.extensions.constants, store.settings.angle, store.extensions.functions, today(), store.rates())
+const compute = (n: Pick<Note, 'text' | 'excluded'>) => computeLines(n.text.split('\n'), new Set(n.excluded), store.extensions.constants, store.settings.angle, store.extensions.functions, today(), store.rates(), { weekend: store.WEEKENDS[store.settings.weekend] })
 
 /** A line's result as shown: a number, a date, a time or a number of days */
 const showValue = (r: Row, f = store.settings) => {
@@ -267,7 +267,15 @@ function render() {
 
 // "today" may have changed while the app was in the background
 let shownOn = today()
-document.addEventListener('visibilitychange', () => { if (!document.hidden && shownOn !== today()) { shownOn = today(); render() } })
+document.addEventListener('visibilitychange', () => { if (!document.hidden && (shownOn !== today() || result.rows.some(r => r.live))) { shownOn = today(); render() } })
+// the clock of a city
+let minute = 0
+setInterval(() => {
+  const now = Math.floor(Date.now() / 6e4)
+  if (now === minute || document.hidden || composing) return
+  minute = now
+  if (result.rows.some(r => r.live)) render()
+}, 1000)
 
 // Tap a result for its options, hold it to copy.
 let holdTimer = 0, held = false
@@ -327,16 +335,17 @@ function showResult(i: number) {
     head(t('result', i + 1)),
     h('div', { class: 'big' }, shown),
     ...(r.read ? [h('p', {}, t('understood') + ' ', h('bdi', { dir: 'ltr' }, ordered(r.read)))] : []),
+    ...r.detail.map(x => h('p', {}, x)),
     ...(r.solution && r.solution.roots.length > 1 ? r.solution.roots.map(x => h('div', { class: 'set' }, h('span', { dir: 'ltr' }, r.solution!.name), h('b', { dir: 'ltr' }, format(x, store.settings)))) : []),
     ...(r.solution?.more ? [h('p', {}, t('moreRoots'))] : []),
     ...(r.digital && r.value.isInteger() ? [['Decimal', 10], ['Binary', 2], ['Hexadecimal', 16]].map(([name, base]) => h('div', { class: 'set' }, h('span', {}, name as string), h('b', { dir: 'ltr', style: 'overflow-wrap:anywhere' }, formatBase(r.value!, base as number)))) : []),
     ...(!r.kind && !r.base && !r.currency && full !== shown.replace(/,/g, '') ? [h('p', {}, t('exact') + ': ', h('bdi', { dir: 'ltr' }, full))] : []),
-    ...(r.kind === 'time' ? [setLine('inHours', format(inHours(r.value), store.settings))] : r.kind ? [] : fraction ? [setLine('fraction', fraction)] : []),
-    ...(r.kind ? [] : taxLines(r.value)),
+    ...(r.aside ? [] : r.kind === 'time' ? [setLine('inHours', format(inHours(r.value), store.settings))] : r.kind ? [] : fraction ? [setLine('fraction', fraction)] : []),
+    ...(r.kind || r.aside ? [] : taxLines(r.value)),
     h('div', { class: 'btns' },
       btn(t('copy'), () => { d.close(); copy(copyValue(r)) }, 'main'),
       btn(t('insertRef', ref), () => { d.close(); apply(ed.insert(state(), ref)); ta.focus() }),
-      !r.subtotal && !r.intermediate && (!r.kind || r.kind === 'time') && btn(t(r.excluded ? 'include' : 'exclude'), () => { d.close(); toggle(i) })),
+      !r.subtotal && !r.intermediate && !r.aside && (!r.kind || r.kind === 'time') && btn(t(r.excluded ? 'include' : 'exclude'), () => { d.close(); toggle(i) })),
   ])
 }
 function toggle(i: number) {
@@ -523,7 +532,7 @@ function editTemplate(x: Template | null, after: () => void, from?: Note) {
 
 // ---------- share and print ----------
 /** Has a result that the total leaves out. Without a mark the reader's own sum wouldn't match the total. */
-const leftOut = (r: Row) => !!r.value && (!r.kind || r.kind === 'time') && !r.subtotal && (r.excluded || r.intermediate)
+const leftOut = (r: Row) => !!r.value && !r.aside && (!r.kind || r.kind === 'time') && !r.subtotal && (r.excluded || r.intermediate)
 const trimmed = (n: Note) => n.text.trimEnd().split('\n')
 
 /** The note with its results, for a message. */
@@ -573,7 +582,7 @@ function openSettings() {
     store.saveSettings(); applySettings(); showWarning()
     if (reopen) { d.close(); openSettings() }
   }
-  const select = <K extends 'decimals' | 'rounding' | 'theme' | 'size' | 'lang' | 'angle' | 'align' | 'taxDecimals' | 'taxRounding'>(k: K, label: TKey, options: [string, string][]) =>
+  const select = <K extends 'decimals' | 'rounding' | 'theme' | 'size' | 'lang' | 'angle' | 'align' | 'taxDecimals' | 'taxRounding' | 'weekend'>(k: K, label: TKey, options: [string, string][]) =>
     h('label', { class: 'set' }, t(label), h('select', { id: 's-' + k, onchange: (e: Event) => {
       const v = (e.target as HTMLSelectElement).value
       Object.assign(s, { [k]: k === 'decimals' || k === 'taxDecimals' ? Number(v) : v })
@@ -608,6 +617,7 @@ function openSettings() {
     check('fixed', 'fixed'), check('group', 'group'),
     select('align', 'align', [['left', t('alignleft')], ['right', t('alignright')]]),
     select('angle', 'angle', [['rad', t('rad')], ['deg', t('deg')]]),
+    select('weekend', 'weekend', [['satsun', t('satsun')], ['frisat', t('frisat')], ['sun', t('sun')], ['fri', t('fri')]]),
     h('h3', {}, t('tax')),
     h('label', { class: 'set' }, t('taxRate'), h('input', { type: 'text', id: 's-tax', inputmode: 'decimal', dir: 'ltr', value: String(s.taxRate), onchange: (e: Event) => {
       const box = e.target as HTMLInputElement, v = Number(normalize(box.value).trim())

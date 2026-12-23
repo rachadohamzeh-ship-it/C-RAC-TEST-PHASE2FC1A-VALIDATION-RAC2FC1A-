@@ -63,7 +63,12 @@ export function followLines(before: string, after: string, excluded: ReadonlySet
     if (i >= pre && i < b.length - suf && !sameContent) return line
     return line.replace(/\$(\d+)/g, (m, n: string, off: number) => {
       const k = Number(n) - 1
-      if (k < 0 || k >= a.length) return m
+      if (k < 0) return m
+      // "$55" was 55 dollars as long as there was no line 55; "55$" always is
+      if (k >= a.length) {
+        if (k >= b.length || line[off + m.length] === '.' || line[off + m.length] === ',') return m
+        return n + '$'
+      }
       const r = '$' + (map(k) + 1)
       if (at + off + m.length <= caret) shift += r.length - m.length
       return r

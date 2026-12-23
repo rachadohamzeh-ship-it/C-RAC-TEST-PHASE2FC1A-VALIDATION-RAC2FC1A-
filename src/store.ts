@@ -9,6 +9,8 @@ export interface Note { id: string; name: string; text: string; excluded: number
 export interface Folder { id: string; name: string }
 export interface Template { id: string; name: string; text: string; excluded: number[] }
 export interface Extension extends Constant { id: string }
+/** 0 is Sunday */
+export const WEEKENDS = { satsun: [6, 0], frisat: [5, 6], sun: [0], fri: [5] }
 export interface Settings extends Format {
   lang: Lang
   theme: 'auto' | 'light' | 'dark'
@@ -18,6 +20,8 @@ export interface Settings extends Format {
   popup: boolean
   /** hides the phone's own bars */
   full: boolean
+  /** days off, for working days */
+  weekend: keyof typeof WEEKENDS
   angle: Angle
   align: 'left' | 'right'
   taxRate: number
@@ -38,7 +42,7 @@ const defaultExtensions = (): Extensions => ({
 })
 const defaultSettings = (): Settings => ({
   decimals: 3, rounding: 'half', fixed: false, group: true,
-  lang: /^en/i.test(navigator.language) ? 'en' : 'ar', theme: 'auto', size: 'medium', vibrate: true, popup: true, full: false,
+  lang: /^en/i.test(navigator.language) ? 'en' : 'ar', theme: 'auto', size: 'medium', vibrate: true, popup: true, full: false, weekend: 'satsun',
   angle: 'rad', align: 'right', taxRate: 0, taxDecimals: 0, taxRounding: 'half',
 })
 
@@ -73,7 +77,7 @@ function cleanSettings(x: unknown): Settings {
     rounding: pick(x.rounding, ROUNDINGS, d.rounding),
     fixed: bool(x.fixed, d.fixed), group: bool(x.group, d.group),
     lang: pick(x.lang, ['ar', 'en'] as const, d.lang), theme: pick(x.theme, ['auto', 'light', 'dark'] as const, d.theme),
-    size: pick(x.size, ['small', 'medium', 'large'] as const, d.size), vibrate: bool(x.vibrate, d.vibrate), popup: bool(x.popup, d.popup), full: bool(x.full, d.full),
+    size: pick(x.size, ['small', 'medium', 'large'] as const, d.size), vibrate: bool(x.vibrate, d.vibrate), popup: bool(x.popup, d.popup), full: bool(x.full, d.full), weekend: pick(x.weekend, Object.keys(WEEKENDS) as (keyof typeof WEEKENDS)[], d.weekend),
     angle: pick(x.angle, ['rad', 'deg'] as const, d.angle), align: pick(x.align, ['left', 'right'] as const, d.align),
     taxRate: typeof x.taxRate === 'number' && x.taxRate >= 0 && x.taxRate <= 1000 ? x.taxRate : d.taxRate,
     taxDecimals: pick(x.taxDecimals, [0, 1, 2, 3, 4], d.taxDecimals), taxRounding: pick(x.taxRounding, ROUNDINGS, d.taxRounding),
