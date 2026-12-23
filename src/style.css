@@ -2,7 +2,7 @@
 --bg:light-dark(#fff,#000);--ink:light-dark(#111,#f7f7f4);--soft:light-dark(#66645c,#b3b1a8);--line:light-dark(#dddbd2,#32312d);--gutter:light-dark(#f4f3ee,#0e0e0d);
 --key:light-dark(#fff,#121211);--opkey:light-dark(#ffd400,#f2c800);--panel:light-dark(#fff,#161615);
 --op:light-dark(#a85b00,#ffb84d);--ref:light-dark(#8a1fb0,#dc8cff);--fn:light-dark(#c0271a,#ff8a7d);--txt:light-dark(#2f6f35,#8fcf93);--cmt:light-dark(#77756d,#918f86);--cur:light-dark(#fff7cc,#2b2818);--split:light-dark(#a5a297,#858276);--good:light-dark(#1b7a2e,#5fe07a);--bad:light-dark(#c0271a,#ff8a7d);
---fs:22px;--num:44px;--res:36%}
+--fs:22px;--num:44px;--res:28%}
 :root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
 *{box-sizing:border-box;min-width:0}
 html,body{height:100%;margin:0;overflow:hidden;overscroll-behavior:none}
@@ -29,7 +29,7 @@ header .title{place-items:normal;flex:1;width:auto;display:block;text-align:star
 /* The typed text alone sets a row's height. Anything else would move the rows away from the cursor. */
 .row>.n,.row>.r{align-self:stretch;overflow:hidden;white-space:nowrap;contain:size}
 .row .n{color:var(--soft);font-size:.72em;display:flex;justify-content:flex-end;align-items:flex-start;padding-inline-end:5px;line-height:calc(1.5/.72)}
-.row .r{text-align:var(--align,right);padding:0 12px 0 8px;text-overflow:ellipsis;font-weight:600;border-inline-start:1px solid var(--split)}
+.row .r{text-align:var(--align,right);padding:0 8px 0 4px;text-overflow:ellipsis;font-weight:600;border-inline-start:1px solid var(--split)}
 .row .r.err{color:var(--bad)}.row .r.out{color:var(--soft);text-decoration:line-through;font-weight:400}
 .row .r.mid{color:var(--soft);font-weight:400}.row.skip .c{opacity:.7}.box{color:var(--ink)}
 .row.sub{box-shadow:inset 0 2px var(--ink)}.row.sub .c{font-weight:400}

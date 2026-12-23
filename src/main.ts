@@ -325,6 +325,8 @@ function widthOf(s: string, size: number, near = false): number {
   if (w === undefined) {
     if (pen) pen.font = `700 ${size}px ${getComputedStyle(document.body).fontFamily}`
     w = (pen?.measureText(s.replace(/\d/g, '0')).width ?? s.length * .64 * size) + (near ? size : 0)
+    // spaces come out wider beside digits of equal width than the canvas says
+    if (s.includes(' ')) w *= 1.05
     if (widths.size > 3000) widths.clear()
     widths.set(key, w)
   }
@@ -332,16 +334,15 @@ function widthOf(s: string, size: number, near = false): number {
 }
 const fitText = (width: number, room: number) => `font-size:${Math.min(1, room / width).toFixed(3)}em`
 /** Padding and border of a result */
-const AROUND = 24
+const AROUND = 14
 let drawn: { key: string; el: HTMLElement }[] = []
 function render() {
   const lines = note.text.split('\n')
   result = compute(note)
   const fs = parseFloat(getComputedStyle(scroll).fontSize), all = scroll.clientWidth
   const texts = result.rows.map(r => r.error ? '؟' : showValue(r))
-  // The line between text and results moves to fit the longest result; beyond 54% it is written smaller, or there would be no room to type
-  const need = Math.max(0, ...result.rows.map((r, i) => texts[i] ? widthOf(texts[i], fs, isRounded(r)) : 0)) + AROUND
-  const column = Math.round(Math.min(Math.max(need, all * .28), all * .54)), room = column - AROUND
+  // The line between text and results stays where it is: typing comes first, and a long result is written smaller
+  const column = Math.round(all * .28), room = column - AROUND
   document.documentElement.style.setProperty('--res', column + 'px')
   let rated = false
   const old = drawn
