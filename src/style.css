@@ -87,6 +87,7 @@ h2{font-size:20px;line-height:1.3;margin:0 0 12px}h3{font-size:16px;margin:24px 
 .set{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:50px;border-bottom:1px solid var(--line)}
 .set select{min-height:40px;padding:0 8px;border:1px solid var(--soft);border-radius:8px;background:var(--bg);max-width:55%}
 .set input{width:24px;height:24px;accent-color:#d9b400}
+.try{display:block;width:100%;min-height:48px;padding:10px 0;border-bottom:1px solid var(--line);text-align:start}.try span{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 16px;line-height:1.5}
 .list{list-style:none;margin:0;padding:0}.list li{display:flex;align-items:center;border-bottom:1px solid var(--line)}
 .list li>button:first-child{flex:1;text-align:start;padding:10px 0;min-height:48px;overflow:hidden}
 .list li>button:last-child:not(:first-child){width:44px;height:48px;display:grid;place-items:center;flex:none}
@@ -130,6 +131,7 @@ header,.warn,#under{grid-column:1/-1}#scroll{grid-area:3/1/5/2}#bar{grid-area:3/
 .pads li{gap:4px}.pads input{width:24px;height:24px;accent-color:#d9b400;margin:0 4px}.pads li>button.ico{flex:none;width:44px;height:48px;display:grid;place-items:center;padding:0}
 dialog.full{height:calc(100% - var(--kb,0px));max-height:none;border-radius:0;margin:0 auto;max-width:min(560px,100vw)}
 dialog.full .in{height:100%;display:flex;flex-direction:column;padding-top:calc(12px + env(safe-area-inset-top))}
+dialog.tries .in{display:block;height:auto}
 .slots{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;direction:ltr;margin-bottom:8px}
 .slots button{display:flex;flex-direction:column;align-items:center;gap:4px;border:1px solid var(--soft);border-radius:8px;padding:8px 4px;min-height:84px;justify-content:space-between}
 .slots button:disabled{opacity:.45}.slots small{font-size:13px;color:var(--soft)}.slots b{font-size:20px;min-height:30px;max-width:100%;overflow:hidden;display:grid;place-items:center;white-space:nowrap}

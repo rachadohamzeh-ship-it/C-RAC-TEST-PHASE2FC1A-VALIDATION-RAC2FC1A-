@@ -1,7 +1,9 @@
 import './style.css'
 import { asFraction, checkFunction, compute as computeLines, format, formatBase, formatDate, formatTime, FUNCTION_NAMES, inHours, isReserved, isRoundedBy, moneyPlaces, normalize, today, toNum, withTax, type Format, type Num, type Result, type Row } from './engine'
 import * as ed from './edit'
+import { examples } from './examples'
 import { helpFor } from './help'
+import { plain } from './words'
 import { icon } from './icons'
 import { translator, type Key as TKey } from './i18n'
 import { COMMANDS, READY, readyKeypads, TEXT_CHOICES, type Code, type Command, type KeyDef, type Keypad, type ReadyId } from './keypads'
@@ -499,7 +501,7 @@ function openMenu() {
   const d = dialog([
     top,
     h('div', { class: 'btns', style: 'margin:0 0 12px' }, btn(t('newNote'), () => { d.close(); openNote(createNote('', '', inside)); ta.focus() }, 'main'),
-      btn(t('fromTemplate'), () => { d.close(); openTemplates(false, inside) }), add),
+      btn(t('fromTemplate'), () => { d.close(); openTemplates(false, inside) }), add, btn(t('examples'), () => { d.close(); openExamples() })),
     search, list,
   ], 'side')
   fill()
@@ -550,6 +552,29 @@ function openTemplates(insert = false, folder = store.folderOf(note)?.id ?? '') 
       h('button', { 'aria-label': t('edit') + ': ' + x.name, html: icon('more'), onclick: () => options(x) }))))
   }
   const d = dialog([head(t('templates')), hint, h('div', { class: 'btns', style: 'margin:0 0 8px' }, btn(t('newTemplate'), () => editTemplate(null, fill), store.templates.length ? '' : 'main')), list])
+  fill()
+}
+/** Lines to try, with their results; a tap adds one to the note. */
+function openExamples() {
+  const at = state()
+  const groups = examples(store.settings.lang, new Date().getFullYear() + 1).map(g => ({ ...g, items: g.lines.map(text => ({ text, rows: compute({ text: ed.keepOrder(text, 0).text, excluded: [] }).rows })) }))
+  const place = (text: string) => {
+    d.close()
+    apply(ed.insertLines(at, text))
+    ta.focus({ preventScroll: true })
+    toast(t('exampleAdded'))
+  }
+  const list = h('div'), search = h('input', { class: 'search', id: 'find-example', type: 'search', placeholder: t('findExample'), 'aria-label': t('findExample'), oninput: () => fill() })
+  const fill = () => {
+    const words = plain(search.value.trim()).split(/\s+/).filter(Boolean), has = (s: string) => words.every(w => plain(s).includes(w))
+    list.replaceChildren(...groups.flatMap(g => {
+      const items = has(g.title + ' ' + g.also) ? g.items : g.items.filter(x => has(x.text))
+      return items.length ? [h('h3', {}, g.title), ...items.map(x => h('button', { class: 'try', type: 'button', onclick: () => place(x.text) },
+        ...x.text.split('\n').map((line, i) => h('span', {}, h('bdi', { dir: 'auto' }, line), h('b', { dir: 'auto' }, x.rows[i].error ? '؟' : written(x.rows[i]))))))] : []
+    }))
+    if (!list.childElementCount) list.append(h('p', { style: 'margin:16px 0' }, t('noResults')))
+  }
+  const d = dialog([head(t('examples')), h('p', {}, t('examplesHint')), search, list], 'full tries')
   fill()
 }
 /** Adds or changes a template; `from` is the note it is made of. */
@@ -650,6 +675,7 @@ function openSettings() {
   const places = (max: number) => Array.from({ length: max + 1 }, (_, i): [string, string] => [String(i), String(i)])
   const d = dialog([
     head(t('settings')),
+    h('div', { class: 'btns' }, btn(t('examples'), () => { d.close(); openExamples() })),
     h('h3', {}, t('keypads')),
     h('div', { class: 'btns', style: 'margin-top:8px' }, btn(t('keypads'), () => { d.close(); openKeypads() }, 'main')),
     h('div', { class: 'btns', style: 'margin-top:8px' }, btn(t('constants'), () => { d.close(); openExtensions('constants') }), btn(t('actions'), () => { d.close(); openExtensions('actions') }), btn(t('ownFunctions'), () => { d.close(); openFunctions() }), btn(t('templates'), () => { d.close(); openTemplates() })),

@@ -1,6 +1,6 @@
 // Notes, settings and extensions, kept in this browser's localStorage.
 import type { Angle, Constant, Format, Rounding, UserFunction } from './engine'
-import { INSIDE } from './edit'
+import { INSIDE, keepOrder } from './edit'
 import { cleanKeypads, readyKeypads, type Keypad } from './keypads'
 import type { Lang } from './i18n'
 import { BUILT_IN, cleanOwn, cleanQuotes, type Quotes, type Rates } from './rates'
@@ -174,9 +174,27 @@ function merge<T extends { id: string; name: string }>(theirs: T[], ours: T[]): 
   return [...theirs, ...ours.filter(e => !ids.has(e.id) && !names.has(e.name.toLowerCase()))]
 }
 
+/** A backup of the CalcNote app is a list of files. Their own ids keep a second import from doubling them. */
+function importCalcNote(files: unknown[]): number {
+  const found = files.flatMap(f => {
+    if (!isObj(f) || typeof f.formulas !== 'string' || typeof f.title !== 'string' || !f.formulas.trim()) return []
+    const id = typeof f.externalId === 'string' && f.externalId ? f.externalId : `${f.id}-${f.creationTime}`
+    const text = keepOrder(f.formulas.replace(/\r\n?/g, '\n').replace(INSIDE, '').trimEnd(), 0).text
+    return [{ id: 'calcnote-' + id, name: f.title.trim(), text, excluded: [], updated: typeof f.modificationTime === 'number' ? f.modificationTime : 0, folder: '' }]
+  })
+  if (!found.length) throw new Error('not a backup')
+  const fresh = found.filter(f => (notes.get(f.id)?.updated ?? -1) < f.updated)
+  if (!fresh.length) return 0
+  let folder = folders.find(f => f.name === 'CalcNote')
+  if (!folder) { folder = { id: newId(), name: 'CalcNote' }; saveFolders([...folders, folder]) }
+  for (const f of fresh) saveNote({ ...f, folder: notes.get(f.id)?.folder || folder.id })
+  return fresh.length
+}
+
 /** Adds the notes of a backup; where a note exists on both sides the newer one wins. */
 export function importAll(json: string): number {
-  const data: unknown = JSON.parse(json)
+  const data: unknown = JSON.parse(json.replace(/^\ufeff/, ''))
+  if (Array.isArray(data)) return importCalcNote(data)
   if (!isObj(data) || data.app !== 'satr' || !Array.isArray(data.notes)) throw new Error('not a backup')
   // A folder with the same name on both sides is one folder
   const added: Folder[] = [], same = new Map<string, string>()

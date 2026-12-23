@@ -640,7 +640,10 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
   while (i < s.length) {
     let m: RegExpExecArray | null
     if ((m = exec(SPACE, s, i))) { i += m[0].length; continue }
-    const date = dateAt(s, i, now, names, true)
+    const sum = tokens.at(-1)?.op, found = dateAt(s, i, now, names, true)
+    // In "(5376 - 200) / 2 / 3 april" the month is a label; "45 days + 3 April" is a date
+    const label = found?.yearless && sum && (/^[*/^%]$/.test(sum) || /^[-+]$/.test(sum) && !tokens.some(x => x.t === 'date' || x.unit))
+    const date = label ? null : found
     if (date) {
       const lastWord = /(?:^|\s)(?:إلى|الى|حتى|لحد|لغاية|to|until|till)\s+$/i.test(s.slice(0, i)), start = tokens.at(-1)
       // "من 3 نيسان إلى 12 حزيران"
@@ -728,6 +731,11 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
     if ((m = exec(REF, s, i))) { add({ t: 'ref', line: Number(m[1]) - 1 }, i + m[0].length, 'ref'); continue }
     const mine = own.match(s, i)
     if (mine && /^\s*\(/.test(s.slice(mine.end))) { add({ t: 'fn', ...mine.target }, mine.end, 'fn'); continue }
+    // "half of 80", also where Half is a constant
+    if ((m = exec(/(?:an?\s+)?(half|third|quarter|two\s+thirds|three\s+quarters)\s+of\s+(?=[\d$(.])/iuy, s, i))) {
+      const [top, bottom] = ({ h: [1, 2], q: [1, 4] } as Record<string, number[]>)[m[1][0].toLowerCase()] ?? (/^two/i.test(m[1]) ? [2, 3] : /^three/i.test(m[1]) ? [3, 4] : [1, 3])
+      phrase([{ t: 'num', value: new D(top).div(bottom) }, sym('*')], i + m[0].length); continue
+    }
     const known = names.match(s, i)
     if (known) { add({ t: 'name', ...known.target }, known.end, 'name'); continue }
     // "3x5" means 3 × 5
@@ -741,6 +749,8 @@ function tokenize(s: string, from: number, names: Names, own: Names, now: number
       if (m[0] === 'NOT' && /^\s*[\d(]/.test(s.slice(end))) { add({ t: 'op', op: 'NOT', digital: true }, end, 'op'); continue }
       if (tokens.some(isValue)) {
         const to = intoAt(s, i, names)
+        // "2 * 5 hole diameter in mm" says what the number is
+        if (to && gap && bare === 'in' && to.into.cur && isMeasure(to.into.cur) && !tokens.some(x => x.cur || x.unit || x.t === 'ref') && !s.slice(last!.end, i).split(/\s+/).some(x => /^in$/i.test(x) || x && namedUnit([x]))) { text(to.end); continue }
         if (to) { add({ t: 'op', op: 'to', into: to.into }, to.end, 'op'); continue }
       }
       const money = !!last && !gap && !last.unit && !last.clock && !last.cur && (last.t === 'num' || last.t === 'ref' || last.t === 'name' || last.op === ')') && countedAt(s, i, names)
