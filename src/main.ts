@@ -77,7 +77,7 @@ const copyValue = (r: Row) => r.kind === 'date' ? formatDate(r.value!) : r.kind 
 
 // ---------- layout ----------
 const app = document.getElementById('app')!
-const title = h('button', { class: 'title', onclick: () => renameNote(note) })
+const title = h('button', { class: 'title', onclick: () => noteOptions(note, () => render()) })
 const warn = h('div', { class: 'warn', role: 'alert', hidden: true })
 const rowsEl = h('div')
 const ta = h('textarea', { id: 'ta', inputmode: 'none', spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', autocorrect: 'off', dir: 'ltr' })
@@ -87,7 +87,8 @@ const bar = h('div', { id: 'bar' })
 const pad = h('div', { id: 'pad' })
 const toastEl = h('div', { id: 'toast', role: 'status', popover: 'manual' })
 const header = h('header')
-app.append(header, warn, scroll, bar, pad)
+const lockBar = h('div', { class: 'lock', hidden: true })
+app.append(header, warn, lockBar, scroll, bar, pad)
 // Lies where the phone's keyboard is; seen only after that keyboard was dismissed
 const under = h('button', { id: 'under', hidden: true, onclick: () => setMode('abc') })
 app.append(under)
@@ -138,11 +139,51 @@ function createNote(text = '', name = '', folder = ''): Note {
 function openNote(n: Note, caret = n.text.length) {
   note = n
   store.setOpen(n.id)
+  showLock()
   undoStack = []; redoStack = []; lastEdit = 0
   ta.value = n.text
   ta.setSelectionRange(caret, caret)
   render()
   reveal()
+}
+/** Whether the note may not be changed; says so if someone tries. */
+function locked(): boolean {
+  if (note.locked) toast(t('isLocked'))
+  return !!note.locked
+}
+function showLock() {
+  ta.readOnly = !!note.locked
+  document.documentElement.toggleAttribute('data-locked', !!note.locked)
+  lockBar.hidden = !note.locked
+  lockBar.replaceChildren(h('i', { html: icon('lock') }), h('span', {}, t('lockedNote')), h('button', { type: 'button', onclick: () => { setLock(note, false); ta.focus({ preventScroll: true }) } }, t('unlock')))
+  // the phone's keyboard has nothing to write here
+  if (note.locked && mode === 'abc') setMode('keys')
+}
+function setLock(n: Note, on: boolean) {
+  if (on) n.locked = true; else delete n.locked
+  store.saveNote(n)
+  showWarning()
+  if (n.id === note.id) { showLock(); render() }
+  if (on) toast(t('nowLocked'))
+}
+/** Whole lines for the note, or for a new one if this one is locked. */
+function addLines(at: ed.Edit, lines: string): boolean {
+  if (note.locked) {
+    const text = ed.keepOrder(lines, 0).text
+    openNote(createNote(text, '', store.folderOf(note)?.id))
+    persist(); render()
+    toast(t('madeNew'))
+    return false
+  }
+  apply(ed.insertLines(at, lines))
+  return true
+}
+/** When the note was last saved: the time today, else the day */
+function savedAt(): string {
+  if (store.failed) return t('notSaved')
+  if (!store.notes.has(note.id)) return ''
+  const d = new Date(note.updated), lang = store.settings.lang === 'ar' ? 'ar-u-nu-latn' : 'en'
+  return `${t('saved')} · ${d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString(lang, { timeStyle: 'short' }) : d.toLocaleDateString(lang, { dateStyle: 'medium' })}`
 }
 function persist() {
   note.updated = Date.now()
@@ -166,8 +207,9 @@ function enter() {
   if (entered.note !== note.id || entered.line !== line || entered.lines !== lines.length) entered = { note: note.id, line, lines: lines.length, text: lines[line] ?? '' }
 }
 /** Every text change ends up here, from the keypad and from the phone's keyboard. */
-function commit(text: string, caret: number, end = caret, group = false) {
+function commit(text: string, caret: number, end = caret, group = false, always = false) {
   if (text === note.text) { ta.setSelectionRange(caret, end); track(); return }
+  if (!always && locked()) return
   const now = Date.now()
   if (!group || now - lastEdit > 700) undoStack.push(snapshot())
   if (undoStack.length > 300) undoStack.shift()
@@ -187,6 +229,7 @@ function commit(text: string, caret: number, end = caret, group = false) {
   reveal()
 }
 function travel(from: Snapshot[], to: Snapshot[]) {
+  if (from.length && locked()) return
   const s = from.pop()
   if (!s) return
   to.push(snapshot())
@@ -301,8 +344,9 @@ function render() {
   while (rowsEl.children.length > drawn.length) rowsEl.lastElementChild!.remove()
   const digits = String(lines.length).length
   document.documentElement.style.setProperty('--num', Math.max(36, 16 + digits * 13) + 'px')
-  title.replaceChildren(h('bdi', {}, titleOf(note)))
-  title.setAttribute('aria-label', `${t('rename')}: ${titleOf(note)}`)
+  const saved = savedAt()
+  title.replaceChildren(h('bdi', {}, titleOf(note)), ...(saved ? [h('small', { class: store.failed ? 'bad' : '' }, saved)] : []))
+  title.setAttribute('aria-label', `${t('options')}: ${titleOf(note)}`)
   const total = showTotalOf(result)
   const deal = comparison(result)
   if (deal) totalEl.replaceChildren(h('small', {}, t('cheapest') + (deal.next ? ' · ' + t('saves', percent(deal.next)) : '')), h('b', { class: 'best' }, t('cheapestLine', deal.best + 1)))
@@ -414,6 +458,7 @@ function rateLines(codes: string[], again: () => void): Node[] {
   ]
 }
 function toggle(i: number) {
+  if (locked()) return
   undoStack.push(snapshot()); redoStack = []; lastEdit = 0
   note.excluded = note.excluded.includes(i) ? note.excluded.filter(x => x !== i) : [...note.excluded, i]
   persist(); render()
@@ -519,7 +564,7 @@ function openMenu() {
         h('button', { onclick: () => {
           d.close()
           openNote(n, at < 0 ? undefined : n.text.split('\n').slice(0, at + 1).join('\n').length)
-        } }, h('span', { dir: 'auto' }, titleOf(n)), h('small', { dir: 'auto' }, sub), where ? h('small', { class: 'where' }, h('i', { html: icon('folder') }), h('bdi', {}, where)) : null),
+        } }, h('span', { dir: 'auto' }, titleOf(n)), h('small', { dir: 'auto' }, sub), n.locked ? h('small', { class: 'where' }, h('i', { html: icon('lock') }), t('lockedNote')) : null, where ? h('small', { class: 'where' }, h('i', { html: icon('folder') }), h('bdi', {}, where)) : null),
         h('button', { 'aria-label': t('edit') + ': ' + titleOf(n), html: icon('more'), onclick: () => noteOptions(n, fill) }))))
     if (!items.length && !shownFolders.length) list.append(h('li', {}, h('p', { style: 'margin:16px 0' }, t(q ? 'noResults' : 'emptyFolder'))))
   }
@@ -534,13 +579,14 @@ function openMenu() {
 function noteOptions(n: Note, refresh: () => void) {
   const boxed = /^\s*[☐☑]/m.test(n.text)
   const d = dialog([head(titleOf(n)), h('div', { class: 'btns' },
+    btn(t(n.locked ? 'unlock' : 'lock'), () => { d.close(); setLock(n, !n.locked); refresh() }, 'main'),
     btn(t('rename'), () => { d.close(); renameNote(n, refresh) }),
-    btn(t('duplicate'), () => { d.close(); store.saveNote({ ...n, id: store.newId(), updated: Date.now() }); refresh() }),
+    btn(t('duplicate'), () => { d.close(); store.saveNote({ ...n, id: store.newId(), updated: Date.now(), locked: undefined }); refresh() }),
     btn(t('moveTo'), () => { d.close(); moveNote(n, refresh) }),
     btn(t('share'), () => { d.close(); openShare(n) }),
     btn(t('saveAsTemplate'), () => { d.close(); editTemplate(null, () => {}, n) }),
-    btn(t(boxed ? 'uncheckAll' : 'checkAll'), () => { d.close(); openNote(n); commit(n.text.split('\n').map(l => boxed ? l.replace(/^\s*[☐☑] ?/, '') : l.trim() ? '☑ ' + l : l).join('\n'), 0); refresh() }),
-    btn(t('delete'), () => { d.close(); ask(t('confirmDelete', titleOf(n)), t('delete'), () => {
+    !n.locked && btn(t(boxed ? 'uncheckAll' : 'checkAll'), () => { d.close(); openNote(n); commit(n.text.split('\n').map(l => boxed ? l.replace(/^\s*[☐☑] ?/, '') : l.trim() ? '☑ ' + l : l).join('\n'), 0); refresh() }),
+    !n.locked && btn(t('delete'), () => { d.close(); ask(t('confirmDelete', titleOf(n)), t('delete'), () => {
       store.removeNote(n.id)
       if (n.id === note.id) openNote(store.sorted()[0] ?? createNote())
       refresh()
@@ -559,6 +605,7 @@ function openTemplates(insert = false, folder = store.folderOf(note)?.id ?? '') 
   }
   const place = (x: Template) => {
     d.close()
+    if (note.locked) { start(x); toast(t('madeNew')); return }
     const e = ed.insertLines(at, x.text)
     apply(e)
     if (x.excluded.length) { note.excluded = [...new Set([...note.excluded, ...x.excluded.map(i => i + e.first)])]; persist(); render() }
@@ -640,7 +687,7 @@ function openCompare() {
   const more = () => { items.push(blankItem(items.at(-1)?.unit)); fill(); focus(items.length - 1) }
   const add = btn(t('toNote'), () => {
     d.close()
-    apply(ed.insertLines(at, items.map(itemLine).filter(Boolean).join('\n')))
+    addLines(at, items.map(itemLine).filter(Boolean).join('\n'))
     ta.focus({ preventScroll: true })
   }) as HTMLButtonElement
   const d = dialog([head(t('compare')), h('p', {}, t('compareHint')), list,
@@ -655,9 +702,9 @@ function openExamples() {
   const groups = examples(store.settings.lang, new Date().getFullYear() + 1).map(g => ({ ...g, items: g.lines.map(text => ({ text, rows: compute({ text: ed.keepOrder(text, 0).text, excluded: [] }).rows })) }))
   const place = (text: string) => {
     d.close()
-    apply(ed.insertLines(at, text))
+    const here = addLines(at, text)
     ta.focus({ preventScroll: true })
-    toast(t('exampleAdded'))
+    if (here) toast(t('exampleAdded'))
   }
   const list = h('div'), search = h('input', { class: 'search', id: 'find-example', type: 'search', placeholder: t('findExample'), 'aria-label': t('findExample'), oninput: () => fill() })
   const fill = () => {
@@ -743,7 +790,7 @@ function openSettings() {
     store.saveSettings(); applySettings(); showWarning()
     if (reopen) { d.close(); openSettings() }
   }
-  const select = <K extends 'decimals' | 'rounding' | 'theme' | 'size' | 'lang' | 'angle' | 'align' | 'taxDecimals' | 'taxRounding' | 'weekend' | 'pad' | 'hand'>(k: K, label: TKey, options: [string, string][]) =>
+  const select = <K extends 'decimals' | 'rounding' | 'theme' | 'size' | 'lang' | 'angle' | 'align' | 'taxDecimals' | 'taxRounding' | 'weekend' | 'pad' | 'hand' | 'start'>(k: K, label: TKey, options: [string, string][]) =>
     h('label', { class: 'set' }, t(label), h('select', { id: 's-' + k, onchange: (e: Event) => {
       const v = (e.target as HTMLSelectElement).value
       Object.assign(s, { [k]: k === 'decimals' || k === 'taxDecimals' ? Number(v) : v })
@@ -793,6 +840,7 @@ function openSettings() {
     select('size', 'fontSize', [['small', t('small')], ['medium', t('medium')], ['large', t('large')]]),
     select('pad', 'padHeight', [['small', t('padsmall')], ['medium', t('padmedium')], ['large', t('padlarge')]]),
     select('hand', 'hand', [['off', t('handoff')], ['right', t('handright')], ['left', t('handleft')]]),
+    select('start', 'start', [['blank', t('startblank')], ['last', t('startlast')]]),
     check('vibrate', 'vibrate'), check('popup', 'popup'), ...(document.fullscreenEnabled ? [check('full', 'full')] : []),
     h('h3', {}, t('backup')), h('p', {}, t('backupHint')),
     h('div', { class: 'btns', style: 'margin-top:0' },
@@ -878,7 +926,7 @@ function editFunction(x: OwnFunction | null, after: () => void) {
         if (templates.some((y, i) => y.text !== store.templates[i].text)) store.saveTemplates(templates)
         for (const n of store.notes.values()) if (n.id !== note.id && follow(n.text) !== n.text) store.saveNote({ ...n, text: ed.keepOrder(follow(n.text), 0).text })
         const mine = follow(ta.value)
-        if (mine !== ta.value) commit(mine, Math.min(ta.selectionStart, mine.length))
+        if (mine !== ta.value) commit(mine, Math.min(ta.selectionStart, mine.length), undefined, false, true)
         for (const s of [...undoStack, ...redoStack]) s.text = follow(s.text)
       }
       if (x) Object.assign(x, f); else all.functions.push({ id: store.newId(), ...f })
@@ -1327,6 +1375,7 @@ function pickCode(current: Code, done: (c: Code) => void) {
   ])
 }
 function setMode(m: typeof mode) {
+  if (m === 'abc' && locked()) return
   mode = m
   // The phone only re-reads inputmode when the field is focused again
   ta.blur()
@@ -1448,17 +1497,26 @@ window.addEventListener('storage', e => {
   const id = store.reloadNote(e.key)
   if (id !== note.id) return
   const n = store.notes.get(id)
-  if (n && (n.text !== note.text || n.name !== note.name || String(n.excluded) !== String(note.excluded))) openNote(n, Math.min(ta.selectionStart, n.text.length))
+  if (n && (n.text !== note.text || n.name !== note.name || String(n.excluded) !== String(note.excluded) || !!n.locked !== !!note.locked)) openNote(n, Math.min(ta.selectionStart, n.text.length))
 })
 
 layout()
 applySettings()
 const last = store.lastOpen()
-let first = (last && store.notes.get(last)) || store.sorted()[0]
-if (!first) {
-  first = createNote(ed.keepOrder(t('sample'), 0).text)
-}
-openNote(first)
+// Reloading for an update, or a page the phone had put to sleep, goes on where it was; only a real start is blank
+const HERE = 'satr:here'
+let going = false
+try { going = !!sessionStorage.getItem(HERE); sessionStorage.setItem(HERE, '1') } catch { /* not allowed */ }
+const blankStart = store.settings.start === 'blank', kept = last ? store.notes.get(last) : undefined
+openNote(!store.notes.size ? createNote(ed.keepOrder(t('sample'), 0).text)
+  : blankStart && !(going && kept) ? createNote()
+    : kept ?? store.sorted()[0])
+// An installed app stays open in the background, so coming back after half an hour is a start as well
+let left = 0
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) { left = Date.now(); return }
+  if (left && Date.now() - left > 18e5 && store.settings.start === 'blank' && store.notes.has(note.id) && !document.querySelector('dialog[open]')) openNote(createNote())
+})
 showWarning()
 ta.focus({ preventScroll: true })
 

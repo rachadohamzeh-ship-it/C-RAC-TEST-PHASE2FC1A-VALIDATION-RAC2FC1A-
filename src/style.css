@@ -14,7 +14,10 @@ svg{width:24px;height:24px;display:block}
 #app{height:var(--vh,100%);max-width:760px;margin:auto;display:flex;flex-direction:column;padding:0 env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 header{display:flex;align-items:center;background:#ffd400;color:#111;flex:none;height:calc(56px + env(safe-area-inset-top));padding-top:env(safe-area-inset-top)}
 header button{width:48px;height:48px;display:grid;place-items:center;flex:none}
-header .title{flex:1;width:auto;display:block;text-align:start;font-weight:700;font-size:19px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+header .title small{display:block;font-size:12px;line-height:1.2;font-weight:500;opacity:.75;overflow:hidden;text-overflow:ellipsis}header .title small.bad{color:#a01208;opacity:1;font-weight:700}
+.lock{display:flex;align-items:center;gap:8px;flex:none;padding:0 16px;min-height:48px;background:var(--panel);border-bottom:1px solid var(--line);font-weight:600}.lock[hidden]{display:none}.lock i{display:grid}.lock svg{width:20px;height:20px}.lock span{flex:1}.lock button{min-height:48px;padding:0 12px;font-weight:700;text-decoration:underline;text-decoration-color:#ffd400;text-decoration-thickness:3px;text-underline-offset:4px}
+[data-locked] #pad{opacity:.4}
+header .title{place-items:normal;flex:1;width:auto;display:block;text-align:start;font-weight:700;font-size:19px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .warn{background:var(--bad);color:var(--bg);padding:6px 16px;font-size:14px;flex:none}
 #scroll{flex:1;overflow-y:auto;direction:ltr;background:linear-gradient(to right,var(--gutter) var(--num),transparent var(--num));font-size:var(--fs);line-height:1.5;font-variant-numeric:tabular-nums}
 #sheet{position:relative;min-height:100%}
@@ -105,13 +108,13 @@ h2{font-size:20px;line-height:1.3;margin:0 0 12px}h3{font-size:16px;margin:24px 
 [data-pad=small] .key{padding:1px 2px}[data-pad=small] .key b{font-size:min(calc(26px*var(--ks,1)),23px)}[data-pad=small] .key i{font-size:12px;min-height:14px;line-height:14px}[data-pad=small] .key i svg{width:14px;height:14px}
 /* One-handed: everything that is tapped lies in the lower half */
 [data-hand=right] #app,[data-hand=left] #app{padding-top:env(safe-area-inset-top)}
-[data-hand=right] header,[data-hand=left] header{order:1;height:52px;padding-top:0}
+[data-hand=right] .lock,[data-hand=left] .lock{order:1}[data-hand=right] header,[data-hand=left] header{order:1;height:52px;padding-top:0}
 [data-hand=right] #bar,[data-hand=left] #bar{order:2}[data-hand=right] #pad,[data-hand=left] #pad{order:3}[data-hand=right] #under,[data-hand=left] #under{order:4}
 [data-hand=right] .keys{margin-left:9%}[data-hand=left] .keys{margin-right:9%}
 /* A wide screen, such as Samsung DeX: the keypad stands beside the note */
 @media(min-width:900px) and (min-height:480px){
 #app{max-width:1280px;display:grid;grid-template:auto auto 54px minmax(0,1fr) auto/minmax(0,1fr) 420px;border-inline:1px solid var(--line)}
-header,.warn,#under{grid-column:1/-1}#scroll{grid-area:3/1/5/2}#bar{grid-area:3/2;border-inline-start:1px solid var(--line)}#pad{grid-area:4/2;height:min(100%,520px)}
+header,.warn,.lock,#under{grid-column:1/-1}#scroll{grid-area:3/1/5/2}#bar{grid-area:3/2;border-inline-start:1px solid var(--line)}#pad{grid-area:4/2;height:min(100%,520px)}
 [dir=rtl] #bar,[dir=rtl] #pad{border-inline-start:0}
 }
 @media(max-height:560px){.key i{font-size:11px;min-height:12px}.key b{font-size:20px}header{height:48px}}

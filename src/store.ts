@@ -5,7 +5,7 @@ import { cleanKeypads, readyKeypads, type Keypad } from './keypads'
 import type { Lang } from './i18n'
 import { BUILT_IN, cleanOwn, cleanQuotes, type Quotes, type Rates } from './rates'
 
-export interface Note { id: string; name: string; text: string; excluded: number[]; updated: number; /** id of its folder; empty outside folders */ folder: string }
+export interface Note { id: string; name: string; text: string; excluded: number[]; updated: number; /** id of its folder; empty outside folders */ folder: string; /** read only until it is unlocked */ locked?: boolean }
 export interface Folder { id: string; name: string }
 export interface Template { id: string; name: string; text: string; excluded: number[] }
 export interface Extension extends Constant { id: string }
@@ -22,6 +22,8 @@ export interface Settings extends Format {
   full: boolean
   /** height of the keypad; large is as tall as the phone's keyboard */
   pad: 'small' | 'medium' | 'large'
+  /** what the app opens with */
+  start: 'blank' | 'last'
   /** one-handed: the top bar moves down and the keys to this side */
   hand: 'off' | 'right' | 'left'
   /** decimal places by currency */
@@ -48,7 +50,7 @@ const defaultExtensions = (): Extensions => ({
 })
 const defaultSettings = (): Settings => ({
   decimals: 3, rounding: 'half', fixed: false, group: true,
-  lang: /^en/i.test(navigator.language) ? 'en' : 'ar', theme: 'auto', size: 'medium', vibrate: true, popup: true, full: false, weekend: 'satsun', money: true, pad: 'medium', hand: 'off',
+  lang: /^en/i.test(navigator.language) ? 'en' : 'ar', theme: 'auto', size: 'medium', vibrate: true, popup: true, full: false, weekend: 'satsun', money: true, pad: 'medium', hand: 'off', start: 'blank',
   angle: 'rad', align: 'right', taxRate: 0, taxDecimals: 0, taxRounding: 'half',
 })
 
@@ -70,6 +72,7 @@ function cleanNote(x: unknown): Note | null {
     id: x.id, text: x.text.replace(/\r\n?/g, '\n').replace(INSIDE, ''), name: typeof x.name === 'string' ? x.name : '',
     excluded: Array.isArray(x.excluded) ? x.excluded.filter(n => Number.isInteger(n) && n >= 0) : [],
     updated: typeof x.updated === 'number' ? x.updated : 0, folder: typeof x.folder === 'string' ? x.folder : '',
+    ...(x.locked === true ? { locked: true } : {}),
   }
 }
 const ROUNDINGS = ['half', 'down', 'up', 'even'] as const
@@ -83,7 +86,7 @@ function cleanSettings(x: unknown): Settings {
     rounding: pick(x.rounding, ROUNDINGS, d.rounding),
     fixed: bool(x.fixed, d.fixed), group: bool(x.group, d.group),
     lang: pick(x.lang, ['ar', 'en'] as const, d.lang), theme: pick(x.theme, ['auto', 'light', 'dark'] as const, d.theme),
-    size: pick(x.size, ['small', 'medium', 'large'] as const, d.size), vibrate: bool(x.vibrate, d.vibrate), popup: bool(x.popup, d.popup), full: bool(x.full, d.full), money: bool(x.money, d.money), pad: pick(x.pad, ['small', 'medium', 'large'] as const, d.pad), hand: pick(x.hand, ['off', 'right', 'left'] as const, d.hand), weekend: pick(x.weekend, Object.keys(WEEKENDS) as (keyof typeof WEEKENDS)[], d.weekend),
+    size: pick(x.size, ['small', 'medium', 'large'] as const, d.size), vibrate: bool(x.vibrate, d.vibrate), popup: bool(x.popup, d.popup), full: bool(x.full, d.full), start: pick(x.start, ['blank', 'last'] as const, d.start), money: bool(x.money, d.money), pad: pick(x.pad, ['small', 'medium', 'large'] as const, d.pad), hand: pick(x.hand, ['off', 'right', 'left'] as const, d.hand), weekend: pick(x.weekend, Object.keys(WEEKENDS) as (keyof typeof WEEKENDS)[], d.weekend),
     angle: pick(x.angle, ['rad', 'deg'] as const, d.angle), align: pick(x.align, ['left', 'right'] as const, d.align),
     taxRate: typeof x.taxRate === 'number' && x.taxRate >= 0 && x.taxRate <= 1000 ? x.taxRate : d.taxRate,
     taxDecimals: pick(x.taxDecimals, [0, 1, 2, 3, 4], d.taxDecimals), taxRounding: pick(x.taxRounding, ROUNDINGS, d.taxRounding),
