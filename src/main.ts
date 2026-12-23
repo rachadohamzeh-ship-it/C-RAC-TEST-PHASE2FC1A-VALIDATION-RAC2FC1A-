@@ -316,18 +316,39 @@ function reveal() { rowsEl.children[currentLine()]?.scrollIntoView({ block: 'nea
  * `size` is the size it inherits. The answer is in em because a phone set to larger text enlarges every px size,
  * and `size` was already enlarged.
  */
-const fitText = (s: string, room: number, size: number) => `font-size:${Math.min(1, room / (s.length * .64 * size)).toFixed(3)}em`
+const pen = document.createElement('canvas').getContext('2d')
+const widths = new Map<string, number>()
+/** Width of a bold result; digits all count as wide as a 0, as they are shown. */
+function widthOf(s: string, size: number, near = false): number {
+  const key = `${size}|${near}|${s}`
+  let w = widths.get(key)
+  if (w === undefined) {
+    if (pen) pen.font = `700 ${size}px ${getComputedStyle(document.body).fontFamily}`
+    w = (pen?.measureText(s.replace(/\d/g, '0')).width ?? s.length * .64 * size) + (near ? size : 0)
+    if (widths.size > 3000) widths.clear()
+    widths.set(key, w)
+  }
+  return w
+}
+const fitText = (width: number, room: number) => `font-size:${Math.min(1, room / width).toFixed(3)}em`
+/** Padding and border of a result */
+const AROUND = 24
 let drawn: { key: string; el: HTMLElement }[] = []
 function render() {
   const lines = note.text.split('\n')
   result = compute(note)
-  const fs = parseFloat(getComputedStyle(scroll).fontSize), room = scroll.clientWidth * .36 - 21
+  const fs = parseFloat(getComputedStyle(scroll).fontSize), all = scroll.clientWidth
+  const texts = result.rows.map(r => r.error ? '؟' : showValue(r))
+  // The line between text and results moves to fit the longest result; beyond 54% it is written smaller, or there would be no room to type
+  const need = Math.max(0, ...result.rows.map((r, i) => texts[i] ? widthOf(texts[i], fs, isRounded(r)) : 0)) + AROUND
+  const column = Math.round(Math.min(Math.max(need, all * .28), all * .54)), room = column - AROUND
+  document.documentElement.style.setProperty('--res', column + 'px')
   let rated = false
   const old = drawn
   drawn = lines.map((line, i) => {
     const r = result.rows[i]
     if (r.rated.length) rated = true
-    const shown = r.error ? '؟' : showValue(r), near = isRounded(r)
+    const shown = texts[i], near = isRounded(r)
     const key = JSON.stringify([line, shown, near, r.spans, r.error, r.subtotal, r.skipped, r.intermediate, r.excluded, isBest(r), fs, room, store.settings.lang])
     // Only lines that changed are drawn again
     if (old[i]?.key === key) return old[i]
@@ -342,20 +363,21 @@ function render() {
     const el = h('div', { class: 'row' + (r.subtotal ? ' sub' : '') + (r.skipped ? ' skip' : '') },
       h('button', { class: 'n', tabindex: '-1', 'aria-label': t('insertRef', '$' + (i + 1)), onclick: () => { apply(ed.insert(state(), '$' + (i + 1))); ta.focus({ preventScroll: true }) } }, String(i + 1)),
       c,
-      shown ? h('button', { style: fitText(near ? '≈ ' + shown : shown, room, fs), class: 'r' + (r.error ? ' err' : isBest(r) ? ' best' : r.intermediate ? ' mid' : r.excluded && !r.subtotal ? ' out' : ''), 'data-i': i }, ...(near ? [about()] : []), r.offer ? h('bdi', { dir: 'auto' }, shown) : shown) : h('div', { class: 'r' }))
+      shown ? h('button', { style: fitText(widthOf(shown, fs, near), room), class: 'r' + (r.error ? ' err' : isBest(r) ? ' best' : r.intermediate ? ' mid' : r.excluded && !r.subtotal ? ' out' : ''), 'data-i': i }, ...(near ? [about()] : []), r.offer ? h('bdi', { dir: 'auto' }, shown) : shown) : h('div', { class: 'r' }))
     return { key, el }
   })
   drawn.forEach((x, i) => { const at = rowsEl.children[i]; if (at !== x.el) { if (at) at.replaceWith(x.el); else rowsEl.append(x.el) } })
   while (rowsEl.children.length > drawn.length) rowsEl.lastElementChild!.remove()
-  const digits = String(lines.length).length
-  document.documentElement.style.setProperty('--num', Math.max(36, 16 + digits * 13) + 'px')
+  // room for 99, and for more once there are more lines
+  const digits = Math.max(2, String(lines.length).length)
+  document.documentElement.style.setProperty('--num', Math.ceil(widthOf('0'.repeat(digits), fs * .72)) + 8 + 'px')
   const saved = savedAt()
   title.replaceChildren(h('bdi', {}, titleOf(note)), ...(saved ? [h('small', { class: store.failed ? 'bad' : '' }, saved)] : []))
   title.setAttribute('aria-label', `${t('options')}: ${titleOf(note)}`)
   const total = showTotalOf(result)
   const deal = comparison(result)
   if (deal) totalEl.replaceChildren(h('small', {}, t('cheapest') + (deal.next ? ' · ' + t('saves', percent(deal.next)) : '')), h('b', { class: 'best' }, t('cheapestLine', deal.best + 1)))
-  else totalEl.replaceChildren(h('small', {}, t('total')), h('b', { style: fitText(total, bar.clientWidth - 180, parseFloat(getComputedStyle(totalEl).fontSize)) }, ...(totalRounded(result) ? [about()] : []), total))
+  else totalEl.replaceChildren(h('small', {}, t('total')), h('b', { style: fitText(widthOf(total, parseFloat(getComputedStyle(totalEl).fontSize), totalRounded(result)), bar.clientWidth - 176) }, ...(totalRounded(result) ? [about()] : []), total))
   track()
   if ((rated || result.rated.length) && !reminded && oldRates([...result.rated, ...result.rows.flatMap(r => r.rated)])) { reminded = true; toast(t('oldRates', quotesDay())) }
 }
