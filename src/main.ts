@@ -10,6 +10,7 @@ import { COMMANDS, READY, readyKeypads, TEXT_CHOICES, type Code, type Command, t
 import { CODES, fetchQuotes } from './rates'
 import { convert, formula, GROUPS, setRates, UNITS, type Group } from './units'
 import * as store from './store'
+import { canEncrypt, cleanCode, openVault, type Vault } from './vault'
 import type { Extension, Folder, Note, OwnFunction, Template } from './store'
 
 type Attrs = Record<string, unknown>
@@ -111,7 +112,7 @@ function applySettings() {
   if (note) layout()
   document.title = t('app')
   ta.setAttribute('aria-label', t('editor'))
-  header.replaceChildren(iconBtn('menu', 'menu', openMenu), title, iconBtn('plus', 'newNote', () => { openNote(createNote('', '', store.folderOf(note)?.id)); ta.focus() }), iconBtn('scales', 'compare', openCompare), iconBtn('gear', 'settings', openSettings))
+  header.replaceChildren(iconBtn('menu', 'menu', openMenu), title, iconBtn('plus', 'newNote', () => { openNote(createNote('', '', openFolder())); ta.focus() }), iconBtn('scales', 'compare', openCompare), iconBtn('gear', 'settings', openSettings))
   renderBar()
   renderPad()
   if (note) render()
@@ -136,6 +137,8 @@ const titleOf = (n: Note) => n.name || firstLine(n) || t('untitled')
 function createNote(text = '', name = '', folder = ''): Note {
   return { id: store.newId(), name, text, excluded: [], updated: Date.now(), folder }
 }
+/** The folder for a new note: a quick sum after a private note isn't private */
+const openFolder = () => { const f = store.folderOf(note); return !f || f.private ? '' : f.id }
 function openNote(n: Note, caret = n.text.length) {
   note = n
   store.setOpen(n.id)
@@ -170,7 +173,7 @@ function setLock(n: Note, on: boolean) {
 function addLines(at: ed.Edit, lines: string): boolean {
   if (note.locked) {
     const text = ed.keepOrder(lines, 0).text
-    openNote(createNote(text, '', store.folderOf(note)?.id))
+    openNote(createNote(text, '', openFolder()))
     persist(); render()
     toast(t('madeNew'))
     return false
@@ -183,8 +186,10 @@ function savedAt(): string {
   if (store.failed) return t('notSaved')
   if (!store.notes.has(note.id)) return ''
   const d = new Date(note.updated), lang = store.settings.lang === 'ar' ? 'ar-u-nu-latn' : 'en'
-  return `${t('saved')} · ${d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString(lang, { timeStyle: 'short' }) : d.toLocaleDateString(lang, { dateStyle: 'medium' })}`
+  return `${t('saved')}${store.isPrivate(note.folder) ? ' · ' + t('privateFolder') : ''} · ${d.toDateString() === new Date().toDateString() ? d.toLocaleTimeString(lang, { timeStyle: 'short' }) : d.toLocaleDateString(lang, { dateStyle: 'medium' })}`
 }
+let shownFailed = false
+store.onSealed(() => { if (store.failed !== shownFailed) { shownFailed = store.failed; showWarning(); render() } })
 function persist() {
   note.updated = Date.now()
   store.saveNote(note)
@@ -477,14 +482,14 @@ function showTotal() {
 }
 
 /** Form in a dialog; `submit` returns an error message, or nothing to close. */
-function form(heading: string, fields: { label: string; value: string; ltr?: boolean; area?: boolean }[], submit: (v: string[]) => string | void, more: Node[] = []) {
+function form(heading: string, fields: { label: string; value: string; ltr?: boolean; area?: boolean }[], submit: (v: string[]) => string | void | Promise<string | void>, more: Node[] = []) {
   const inputs = fields.map((f, i) => f.area
     ? h('textarea', { id: 'f' + i, rows: 6, value: f.value, dir: 'ltr' })
     : h('input', { id: 'f' + i, value: f.value, dir: f.ltr ? 'ltr' : 'auto', autocomplete: 'off', autocapitalize: 'off' }))
   const err = h('div', { class: 'formerr', role: 'alert' })
-  const f = h('form', { onsubmit: (e: Event) => {
+  const f = h('form', { onsubmit: async (e: Event) => {
     e.preventDefault()
-    const m = submit(inputs.map(x => x.value))
+    const said = submit(inputs.map(x => x.value)), m = said instanceof Promise ? await said : said
     if (m) err.textContent = m; else d.close()
   } }, ...fields.map((x, i) => h('label', { class: 'field' }, x.label, inputs[i])), err,
     h('div', { class: 'btns' }, h('button', { class: 'btn main' }, t('save')), btn(t('cancel'), () => d.close()), ...more))
@@ -512,38 +517,144 @@ function editFolder(x: Folder | null, after: (f: Folder) => void) {
     const name = raw.trim().replace(/\s+/g, ' ')
     if (!name) return t('needName')
     if (store.folders.some(f => f.id !== x?.id && f.name.toLowerCase() === name.toLowerCase())) return t('dupName')
-    const made = { id: x?.id ?? store.newId(), name }
+    const made: Folder = { ...x, id: x?.id ?? store.newId(), name }
     store.saveFolders(x ? store.folders.map(f => f.id === x.id ? made : f) : [...store.folders, made])
     showWarning()
     after(made)
   })
 }
+// ---------- private notes ----------
+/** Asks for codes; true once `submit` had nothing to object. Not a password field: the phone would offer to store it. */
+function askCodes(heading: string, notes: Node[], labels: string[], yes: string, submit: (v: string[]) => Promise<string | null>): Promise<boolean> {
+  return new Promise(resolve => {
+    let done = false, busy = false
+    const inputs = labels.map((_, i) => h('input', { id: 'code' + i, class: 'code', inputmode: 'numeric', autocomplete: 'off', dir: 'ltr', maxlength: 24 }))
+    const err = h('div', { class: 'formerr', role: 'alert' }), go = h('button', { class: 'btn main' }, yes)
+    const f = h('form', { onsubmit: async (e: Event) => {
+      e.preventDefault()
+      if (busy) return
+      busy = go.disabled = true
+      let wrong: string | null
+      try { wrong = await submit(inputs.map(x => cleanCode(x.value))) } catch { wrong = t('noStorage') }
+      busy = go.disabled = false
+      if (wrong) { err.textContent = wrong; for (const x of inputs) x.value = ''; inputs[0].focus() } else { done = true; d.close() }
+    } }, ...labels.map((x, i) => h('label', { class: 'field' }, x, inputs[i])), err, h('div', { class: 'btns' }, go, btn(t('cancel'), () => d.close())))
+    const d = dialog([h('h2', {}, heading), ...notes, f])
+    d.addEventListener('close', () => resolve(done))
+    inputs[0].focus()
+  })
+}
+const badCode = (a: string, b: string) => !/^\d{4,}$/.test(a) ? t('codeShort') : a !== b ? t('codeDiffers') : null
+const warning = () => h('p', { class: 'old' }, t('codeWarning'))
+/** Makes sure that private notes can be read and written, asking for the code, or for a new one the first time. */
+async function openPrivate(): Promise<boolean> {
+  if (store.unlocked()) return true
+  if (!canEncrypt()) { toast(t('noCrypto')); return false }
+  if (!store.vault) return askCodes(t('newSecret'), [h('p', {}, t('secretHint')), warning()], [t('code'), t('codeAgain')], t('next'), async ([a, b]) => {
+    const bad = badCode(a, b)
+    if (!bad) await store.createVault(a)
+    return bad
+  })
+  return askCodes(t('enterCode'), [], [t('secret')], t('open'), async ([a]) => {
+    const wait = store.waiting()
+    if (wait) return t('codeWait', wait)
+    return await store.unlock(a) ? null : t('codeWrong')
+  })
+}
+/** The code of a backup from elsewhere */
+async function theirKey(v: Vault): Promise<CryptoKey | null> {
+  let k: CryptoKey | null = null
+  await askCodes(t('theirCode'), [], [t('secret')], t('open'), async ([a]) => (k = await openVault(v, a)) ? null : t('codeWrong'))
+  return k
+}
+async function hideNote(n: Note, after: () => void) {
+  if (!await openPrivate()) return
+  const f = privateFolder()
+  n.folder = f.id
+  store.saveNote(n)
+  after()
+  render()
+  toast(t('madePrivate', f.name))
+}
+function privateFolder(): Folder {
+  const old = store.folders.find(f => f.private)
+  if (old) return old
+  let name = t('privateFolder')
+  for (let i = 2; store.folders.some(f => f.name === name); i++) name = `${t('privateFolder')} ${i}`
+  const made: Folder = { id: store.newId(), name, private: true }
+  store.saveFolders([...store.folders, made])
+  return made
+}
+/** Takes private notes off the screen at once, then out of memory. */
+async function lockPrivate(say = false) {
+  if (!store.unlocked()) return
+  for (const d of document.querySelectorAll('dialog')) d.close()
+  if (store.isPrivate(note.folder)) openNote(createNote())
+  await store.lock()
+  if (say) toast(t('nowHidden'))
+}
+const AWAY = 6e4
+let leftAt = 0, awayTimer = 0
+document.addEventListener('visibilitychange', () => {
+  clearTimeout(awayTimer)
+  if (document.hidden) {
+    if (!store.unlocked()) return
+    leftAt = Date.now()
+    // nothing to see in the list of open apps
+    document.documentElement.toggleAttribute('data-away', true)
+    awayTimer = window.setTimeout(() => { void lockPrivate() }, AWAY)
+    return
+  }
+  if (leftAt && Date.now() - leftAt >= AWAY) void lockPrivate()
+  leftAt = 0
+  document.documentElement.toggleAttribute('data-away', false)
+})
+function codeChange() {
+  void askCodes(t('changeCode'), [warning()], [t('oldCode'), t('code'), t('codeAgain')], t('save'), async ([old, a, b]) => {
+    const wait = store.waiting()
+    if (wait) return t('codeWait', wait)
+    const bad = badCode(a, b)
+    if (bad) return bad
+    if (!await store.unlock(old)) return t('codeWrong')
+    await store.newCode(a)
+    return null
+  }).then(ok => { if (ok) toast(t('codeChanged')) })
+}
+
 function folderOptions(f: Folder, refresh: () => void) {
   const d = dialog([head(f.name), h('div', { class: 'btns' },
+    btn(t(f.private ? 'makeOpen' : 'makePrivate'), async () => {
+      if (!await openPrivate()) return
+      d.close()
+      await store.setPrivate(f.id, !f.private)
+      showWarning(); refresh(); render()
+      toast(t(f.private ? 'folderOpen' : 'folderPrivate'))
+    }, f.private ? '' : 'main'),
     btn(t('rename'), () => { d.close(); editFolder(f, refresh) }),
-    btn(t('delete'), () => { d.close(); ask(t('confirmDeleteFolder', f.name), t('delete'), () => { store.removeFolder(f.id); showWarning(); refresh() }) }, 'bad'))])
+    btn(t('delete'), async () => { if (f.private && !await openPrivate()) return; d.close(); ask(t('confirmDeleteFolder', f.name), t('delete'), () => { store.removeFolder(f.id); showWarning(); refresh() }) }, 'bad'))])
 }
 function moveNote(n: Note, after: () => void) {
   const now = store.folderOf(n)?.id ?? ''
-  const move = (folder: string) => { d.close(); n.folder = folder; store.saveNote(n); showWarning(); after() }
+  const move = async (folder: string) => { if (store.isPrivate(folder) && !await openPrivate()) return; d.close(); n.folder = folder; store.saveNote(n); showWarning(); after() }
   const row = (id: string, name: string, pic?: string) => h('li', { class: id === now ? 'now' : '' }, h('button', { 'aria-current': id === now && 'true', onclick: () => move(id) }, pic ? h('i', { html: icon(pic) }) : null, h('span', { dir: 'auto' }, name)))
-  const d = dialog([head(t('moveTo')), h('ul', { class: 'list folders' }, row('', t('noFolder')), ...store.folders.map(f => row(f.id, f.name, 'folder'))),
+  const d = dialog([head(t('moveTo')), h('ul', { class: 'list folders' }, row('', t('noFolder')), ...store.folders.map(f => row(f.id, f.name, f.private ? 'lock' : 'folder'))),
     h('div', { class: 'btns' }, btn(t('newFolder'), () => editFolder(null, f => move(f.id)), store.folders.length ? '' : 'main'))])
 }
-const count = (f: Folder) => [...store.notes.values()].filter(n => n.folder === f.id).length
+const count = (f: Folder) => f.private && !store.unlocked() ? store.sealedIn(f.id) : [...store.notes.values()].filter(n => n.folder === f.id).length
 
 /** The list of notes, starting in the folder of the open note. */
 function openMenu() {
   let inside = store.folderOf(note)?.id ?? ''
   const list = h('ul', { class: 'list folders' }), top = h('div')
   const search = h('input', { class: 'search', id: 'search', type: 'search', placeholder: t('search'), 'aria-label': t('search'), oninput: () => fill() })
-  const add = btn(t('newFolder'), () => editFolder(null, f => enter(f.id)))
-  const enter = (id: string) => { inside = id; search.value = ''; fill(); d.querySelector('.in')!.scrollTop = 0 }
+  const add = btn(t('newFolder'), () => editFolder(null, f => enter(f.id))), hide = btn(t('lockNow'), () => { void lockPrivate(true) }, 'main')
+  const enter = async (id: string) => { if (store.isPrivate(id) && !await openPrivate()) return; inside = id; search.value = ''; fill(); d.querySelector('.in')!.scrollTop = 0 }
   const fill = () => {
     const q = ed.stripMarks(search.value).trim().toLowerCase()
     const here = store.folders.find(f => f.id === inside)
     if (!here) inside = ''
     add.style.display = here ? 'none' : ''
+    hide.hidden = !store.unlocked()
     top.replaceChildren(here
       ? h('div', { class: 'head' }, h('button', { 'aria-label': t('allNotes'), title: t('allNotes'), class: 'up', html: icon('left'), onclick: () => enter('') }), h('h2', { dir: 'auto' }, here.name),
         h('button', { 'aria-label': t('edit') + ': ' + here.name, html: icon('more'), onclick: () => folderOptions(here, fill) }), h('button', { 'aria-label': t('done'), html: icon('close'), onclick: () => d.close() }))
@@ -558,7 +669,7 @@ function openMenu() {
     })
     list.replaceChildren(
       ...shownFolders.map(f => h('li', {},
-        h('button', { onclick: () => enter(f.id) }, h('i', { html: icon('folder') }), h('span', { dir: 'auto' }, f.name), h('small', {}, String(count(f)))),
+        h('button', { onclick: () => enter(f.id) }, h('i', { html: icon(f.private ? 'lock' : 'folder') }), h('span', { dir: 'auto' }, f.name), h('small', {}, String(count(f)))),
         h('button', { 'aria-label': t('edit') + ': ' + f.name, html: icon('more'), onclick: () => folderOptions(f, fill) }))),
       ...items.map(({ n, at, sub, where }: { n: Note; at: number; sub: string; where?: string }) => h('li', { class: n.id === note.id ? 'now' : '' },
         h('button', { onclick: () => {
@@ -571,7 +682,7 @@ function openMenu() {
   const d = dialog([
     top,
     h('div', { class: 'btns', style: 'margin:0 0 12px' }, btn(t('newNote'), () => { d.close(); openNote(createNote('', '', inside)); ta.focus() }, 'main'),
-      btn(t('fromTemplate'), () => { d.close(); openTemplates(false, inside) }), add, btn(t('examples'), () => { d.close(); openExamples() })),
+      btn(t('fromTemplate'), () => { d.close(); openTemplates(false, inside) }), add, hide, btn(t('examples'), () => { d.close(); openExamples() })),
     search, list,
   ], 'side')
   fill()
@@ -580,6 +691,7 @@ function noteOptions(n: Note, refresh: () => void) {
   const boxed = /^\s*[☐☑]/m.test(n.text)
   const d = dialog([head(titleOf(n)), h('div', { class: 'btns' },
     btn(t(n.locked ? 'unlock' : 'lock'), () => { d.close(); setLock(n, !n.locked); refresh() }, 'main'),
+    !store.isPrivate(n.folder) && btn(t('makePrivate'), () => { void hideNote(n, () => { d.close(); refresh() }) }),
     btn(t('rename'), () => { d.close(); renameNote(n, refresh) }),
     btn(t('duplicate'), () => { d.close(); store.saveNote({ ...n, id: store.newId(), updated: Date.now(), locked: undefined }); refresh() }),
     btn(t('moveTo'), () => { d.close(); moveNote(n, refresh) }),
@@ -593,7 +705,7 @@ function noteOptions(n: Note, refresh: () => void) {
     }) }, 'bad'))])
 }
 // ---------- templates ----------
-function openTemplates(insert = false, folder = store.folderOf(note)?.id ?? '') {
+function openTemplates(insert = false, folder = openFolder()) {
   const at = state()
   const list = h('ul', { class: 'list' }), hint = h('p')
   const start = (x: Template) => {
@@ -803,15 +915,20 @@ function openSettings() {
     file.value = ''
     if (f) restore(await f.text())
   } })
-  const restore = (text: string): string | void => {
+  const restore = async (text: string): Promise<string | void> => {
+    // new notes may belong in a private folder
+    if (store.vault && !await openPrivate()) return t('enterCode')
     try {
-      const n = store.importAll(text)
+      const n = await store.importAll(text, theirKey)
       d.close()
       applySettings()
       openNote(store.notes.get(note.id) ?? note)
       showWarning()
       toast(t('restored', n))
-    } catch { toast(t('badBackup')); return t('badBackup') }
+    } catch (e) {
+      if (e instanceof store.Cancelled) return t('theirCode')
+      toast(t('badBackup')); return t('badBackup')
+    }
   }
   const roundings: [string, string][] = [['half', t('half')], ['down', t('down')], ['up', t('up')], ['even', t('even')]]
   const places = (max: number) => Array.from({ length: max + 1 }, (_, i): [string, string] => [String(i), String(i)])
@@ -842,16 +959,19 @@ function openSettings() {
     select('hand', 'hand', [['off', t('handoff')], ['right', t('handright')], ['left', t('handleft')]]),
     select('start', 'start', [['blank', t('startblank')], ['last', t('startlast')]]),
     check('vibrate', 'vibrate'), check('popup', 'popup'), ...(document.fullscreenEnabled ? [check('full', 'full')] : []),
+    h('h3', {}, t('secret')), h('p', {}, t('secretHint')),
+    h('div', { class: 'btns', style: 'margin-top:0' }, store.vault ? btn(t('changeCode'), codeChange) : btn(t('newPrivate'), async () => { if (await openPrivate()) { privateFolder(); d.close(); openMenu() } })),
     h('h3', {}, t('backup')), h('p', {}, t('backupHint')),
     h('div', { class: 'btns', style: 'margin-top:0' },
       !import.meta.env.VITE_PREVIEW && btn(t('download'), download, 'main'),
-      btn(t('copyBackup'), () => copy(store.exportAll())),
+      btn(t('copyBackup'), async () => { await store.settled(); copy(store.exportAll()) }),
       btn(t('restore'), () => file.click()),
       btn(t('restoreText'), () => form(t('restoreText'), [{ label: t('pasteHere'), value: '', area: true }], ([v]) => restore(v)))),
     file,
   ])
 }
-function download() {
+async function download() {
+  await store.settled()
   const now = new Date(), p = (n: number) => String(n).padStart(2, '0')
   const url = URL.createObjectURL(new Blob([store.exportAll()], { type: 'application/json' }))
   const a = h('a', { href: url, download: `satr-${now.getFullYear()}-${p(now.getMonth() + 1)}-${p(now.getDate())}.json` })
@@ -918,6 +1038,7 @@ function editFunction(x: OwnFunction | null, after: () => void) {
     v => {
       const f = read(v), bad = problem(f)
       if (bad) return bad
+      if (x && x.name !== f.name && store.anySealed() && !store.unlocked()) return t('unlockFirst')
       if (x && x.name !== f.name) {
         // Words that mean nothing are ignored, so a line left with the old name would quietly give another result
         const follow = (s: string) => ed.renameCalls(s, x.name, f.name)
@@ -1507,10 +1628,10 @@ const last = store.lastOpen()
 const HERE = 'satr:here'
 let going = false
 try { going = !!sessionStorage.getItem(HERE); sessionStorage.setItem(HERE, '1') } catch { /* not allowed */ }
-const blankStart = store.settings.start === 'blank', kept = last ? store.notes.get(last) : undefined
-openNote(!store.notes.size ? createNote(ed.keepOrder(t('sample'), 0).text)
+const blankStart = store.settings.start === 'blank', found = last ? store.notes.get(last) : undefined, kept = found && !store.isPrivate(found.folder) ? found : undefined
+openNote(!store.notes.size && !store.anySealed() ? createNote(ed.keepOrder(t('sample'), 0).text)
   : blankStart && !(going && kept) ? createNote()
-    : kept ?? store.sorted()[0])
+    : kept ?? (last && store.wasSealed(last) ? undefined : store.sorted()[0]) ?? createNote())
 // An installed app stays open in the background, so coming back after half an hour is a start as well
 let left = 0
 document.addEventListener('visibilitychange', () => {
@@ -1525,7 +1646,7 @@ if (import.meta.env.PROD && !import.meta.env.VITE_PREVIEW) {
   let used = false, ready = false
   for (const ev of ['pointerdown', 'keydown', 'input']) window.addEventListener(ev, () => { used = true }, { once: true, capture: true })
   // A new version shows at once if nothing was touched yet, otherwise when the app is out of sight. Notes are saved at every key.
-  const renew = () => { if (ready && (!used || document.hidden)) { ready = false; location.reload() } }
+  const renew = () => { if (ready && (!used || document.hidden)) { ready = false; void store.settled().then(() => location.reload()) } }
   sw?.addEventListener('controllerchange', () => { ready = updating; renew() })
   sw?.register('./sw.js').then(reg => (reg.update().catch(() => { /* offline */ }), document.addEventListener('visibilitychange', () => {
     // An installed app can stay open for days

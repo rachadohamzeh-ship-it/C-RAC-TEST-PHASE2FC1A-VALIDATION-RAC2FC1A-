@@ -15,6 +15,9 @@ svg{width:24px;height:24px;display:block}
 header{display:flex;align-items:center;background:#ffd400;color:#111;flex:none;height:calc(56px + env(safe-area-inset-top));padding-top:env(safe-area-inset-top)}
 header button{width:48px;height:48px;display:grid;place-items:center;flex:none}
 header .title small{display:block;font-size:12px;line-height:1.2;font-weight:500;opacity:.75;overflow:hidden;text-overflow:ellipsis}header .title small.bad{color:#a01208;opacity:1;font-weight:700}
+.code{font-size:24px!important;letter-spacing:.3em;text-align:center;-webkit-text-security:disc}
+[data-away] #app,[data-away] dialog{visibility:hidden}
+.btn[hidden]{display:none}
 .lock{display:flex;align-items:center;gap:8px;flex:none;padding:0 16px;min-height:48px;background:var(--panel);border-bottom:1px solid var(--line);font-weight:600}.lock[hidden]{display:none}.lock i{display:grid}.lock svg{width:20px;height:20px}.lock span{flex:1}.lock button{min-height:48px;padding:0 12px;font-weight:700;text-decoration:underline;text-decoration-color:#ffd400;text-decoration-thickness:3px;text-underline-offset:4px}
 [data-locked] #pad{opacity:.4}
 header .title{place-items:normal;flex:1;width:auto;display:block;text-align:start;font-weight:700;font-size:19px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
