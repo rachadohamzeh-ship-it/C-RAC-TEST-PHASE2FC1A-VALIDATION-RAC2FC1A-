@@ -2,6 +2,8 @@ export type Lang = 'ar' | 'en'
 const ar = {
   app: 'سطر', menu: 'القائمة', newNote: 'ملاحظة جديدة', rename: 'إعادة التسمية', settings: 'الإعدادات', search: 'ابحث في كل الملاحظات',
   notes: 'الملاحظات', noResults: 'لا توجد نتائج', delete: 'حذف', edit: 'تعديل', duplicate: 'نسخة مكررة', cancel: 'إلغاء', save: 'حفظ', done: 'تم', add: 'إضافة',
+  versions: 'النسخ السابقة', versionsHint: 'يحفظ التطبيق الملاحظة كما كانت قبل كل مرة تعدّلها فيها.', restoreVersion: 'استعادة هذه النسخة', asNewNote: 'فتحها كملاحظة جديدة', versionBack: 'استُعيدت النسخة. ما كان قبلها محفوظ في النسخ السابقة', madeCopy: 'ملاحظة جديدة، والأصلية كما هي',
+  trash: 'سلة المحذوفات', trashHint: 'الملاحظة المحذوفة تبقى هنا 30 يومًا.', hiddenTrash: 'ملاحظات سرية', goneOn: 'حُذفت {0} · تبقى حتى {1}', restoreNote: 'استعادة', noteBack: 'عادت «{0}» إلى الملاحظات', deleteForever: 'حذف نهائي', emptyTrash: 'إفراغ السلة', confirmEmpty: 'حذف كل ما في السلة نهائيًا ({0})؟', confirmTrash: 'حذف «{0}»؟ تبقى في سلة المحذوفات 30 يومًا.',
   confirmDelete: 'حذف «{0}»؟ لا يمكن التراجع عن ذلك.', untitled: 'بلا عنوان', name: 'الاسم',
   total: 'المجموع', average: 'المتوسط', count: 'عدد الأسطر المحسوبة', copy: 'نسخ', copied: 'تم النسخ', copyFail: 'تعذّر النسخ', pasteFail: 'المتصفح لا يسمح باللصق من هنا. افتح ABC والصق بضغطة مطوّلة.',
   result: 'نتيجة السطر {0}', exact: 'القيمة الكاملة', exclude: 'استثناء من المجموع', include: 'إعادة إلى المجموع', insertRef: 'إدراج {0}',
@@ -46,6 +48,8 @@ const ar = {
 const en: typeof ar = {
   app: 'Satr', menu: 'Menu', newNote: 'New note', rename: 'Rename', settings: 'Settings', search: 'Search all notes',
   notes: 'Notes', noResults: 'No results', delete: 'Delete', edit: 'Edit', duplicate: 'Duplicate', cancel: 'Cancel', save: 'Save', done: 'Done', add: 'Add',
+  versions: 'Earlier versions', versionsHint: 'The app keeps the note as it was before each time you changed it.', restoreVersion: 'Restore this version', asNewNote: 'Open as a new note', versionBack: 'Version restored. What was there before is among the earlier versions', madeCopy: 'A new note; the original is unchanged',
+  trash: 'Deleted notes', trashHint: 'A deleted note stays here for 30 days.', hiddenTrash: 'Private notes', goneOn: 'Deleted {0} · kept until {1}', restoreNote: 'Restore', noteBack: '“{0}” is back in your notes', deleteForever: 'Delete for good', emptyTrash: 'Empty', confirmEmpty: 'Delete everything here for good ({0})?', confirmTrash: 'Delete “{0}”? It stays in Deleted notes for 30 days.',
   confirmDelete: 'Delete “{0}”? This can’t be undone.', untitled: 'Untitled', name: 'Name',
   total: 'Total', average: 'Average', count: 'Lines counted', copy: 'Copy', copied: 'Copied', copyFail: 'Couldn’t copy', pasteFail: 'The browser doesn’t allow pasting from here. Open ABC and long-press to paste.',
   result: 'Result of line {0}', exact: 'Full value', exclude: 'Leave out of total', include: 'Put back in total', insertRef: 'Insert {0}',

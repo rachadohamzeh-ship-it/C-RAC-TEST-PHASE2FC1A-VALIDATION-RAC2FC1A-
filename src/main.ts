@@ -144,6 +144,7 @@ function openNote(n: Note, caret = n.text.length) {
   store.setOpen(n.id)
   showLock()
   undoStack = []; redoStack = []; lastEdit = 0
+  visit = { old: store.notes.has(n.id), last: 0 }
   ta.value = n.text
   ta.setSelectionRange(caret, caret)
   render()
@@ -217,6 +218,17 @@ function enter() {
   const lines = note.text.split('\n'), line = note.text.slice(0, ta.selectionStart).split('\n').length - 1
   if (entered.note !== note.id || entered.line !== line || entered.lines !== lines.length) entered = { note: note.id, line, lines: lines.length, text: lines[line] ?? '' }
 }
+/** `old`: the note was there before it was opened. `last`: its last change since then. */
+let visit = { old: false, last: 0 }
+/** Keeps the note as it was before the first change of a visit, after a pause of ten minutes, and before most of it is wiped. */
+function keepVersion(next: string) {
+  const now = Date.now(), first = visit.old && !visit.last, pause = !!visit.last && now - visit.last > 6e5
+  const filled = (s: string) => ed.stripMarks(s).split('\n').filter(l => l.trim()).length
+  visit.last = now
+  if (!store.notes.has(note.id) || isHollow(note)) return
+  const before = filled(note.text)
+  if (first || pause || (filled(next) < before / 2 && (visit.old || before > 2))) void store.remember(note)
+}
 /** Every text change ends up here, from the keypad and from the phone's keyboard. */
 function commit(text: string, caret: number, end = caret, group = false, always = false) {
   if (text === note.text) { ta.setSelectionRange(caret, end); track(); return }
@@ -228,6 +240,7 @@ function commit(text: string, caret: number, end = caret, group = false, always 
   redoStack = []
   const f = ed.followLines(note.text, text, new Set(note.excluded), caret, entered.text)
   const k = ed.keepOrder(f.text, f.caret)
+  keepVersion(k.text)
   note.text = k.text
   const kept = k.text.split('\n')
   // an emptied line starts afresh: what is typed there next counts in the total
@@ -494,6 +507,7 @@ function rateLines(codes: string[], again: () => void): Node[] {
 function toggle(i: number) {
   if (locked()) return
   undoStack.push(snapshot()); redoStack = []; lastEdit = 0
+  keepVersion(note.text)
   note.excluded = note.excluded.includes(i) ? note.excluded.filter(x => x !== i) : [...note.excluded, i]
   persist(); render()
 }
@@ -709,6 +723,7 @@ function openMenu() {
         } }, h('span', { dir: 'auto' }, titleOf(n)), h('small', { dir: 'auto' }, sub), n.locked ? h('small', { class: 'where' }, h('i', { html: icon('lock') }), t('lockedNote')) : null, where ? h('small', { class: 'where' }, h('i', { html: icon('folder') }), h('bdi', {}, where)) : null),
         h('button', { 'aria-label': t('edit') + ': ' + titleOf(n), html: icon('more'), onclick: () => noteOptions(n, fill) }))))
     if (!items.length && !shownFolders.length) list.append(h('li', {}, h('p', { style: 'margin:16px 0' }, t(q ? 'noResults' : 'emptyFolder'))))
+    if (!here && !q && store.trashCount()) list.append(h('li', { class: 'trash' }, h('button', { onclick: () => { void openTrash(fill) } }, h('i', { html: icon('clear') }), h('span', {}, t('trash')), h('small', {}, String(store.trashCount())))))
   }
   const d = dialog([
     top,
@@ -724,16 +739,82 @@ function noteOptions(n: Note, refresh: () => void) {
     btn(t(n.locked ? 'unlock' : 'lock'), () => { d.close(); setLock(n, !n.locked); refresh() }, 'main'),
     !store.isPrivate(n.folder) && btn(t('makePrivate'), () => { void hideNote(n, () => { d.close(); refresh() }) }),
     btn(t('rename'), () => { d.close(); renameNote(n, refresh) }),
+    store.hasPast(n.id) && btn(t('versions'), () => { d.close(); void openVersions(n) }),
     btn(t('duplicate'), () => { d.close(); store.saveNote({ ...n, id: store.newId(), updated: Date.now(), locked: undefined }); refresh() }),
     btn(t('moveTo'), () => { d.close(); moveNote(n, refresh) }),
     btn(t('share'), () => { d.close(); openShare(n) }),
     btn(t('saveAsTemplate'), () => { d.close(); editTemplate(null, () => {}, n) }),
     !n.locked && btn(t(boxed ? 'uncheckAll' : 'checkAll'), () => { d.close(); openNote(n); commit(n.text.split('\n').map(l => boxed ? l.replace(/^\s*[☐☑] ?/, '') : l.trim() ? '☑ ' + l : l).join('\n'), 0); refresh() }),
-    !n.locked && btn(t('delete'), () => { d.close(); ask(t('confirmDelete', titleOf(n)), t('delete'), () => {
-      store.removeNote(n.id)
+    !n.locked && btn(t('delete'), () => { d.close(); ask(t('confirmTrash', titleOf(n)), t('delete'), async () => {
+      await store.trash(n)
       if (n.id === note.id) openNote(store.sorted()[0] ?? createNote())
       refresh()
     }) }, 'bad'))])
+}
+// ---------- earlier versions and deleted notes ----------
+const stamp = (at: number, time = true) => new Date(at).toLocaleString(store.settings.lang === 'ar' ? 'ar-u-nu-latn' : 'en', time ? { dateStyle: 'medium', timeStyle: 'short' } : { dateStyle: 'medium' })
+const versionTitle = (v: Pick<Note, 'name' | 'text'>) => titleOf(v as Note)
+/** The lines of a version with their results, to look at only */
+function versionLines(v: store.Version): Node {
+  const r = compute(v)
+  return h('div', { class: 'lines', dir: 'ltr' }, ...v.text.split('\n').map((l, i) => h('div', {}, h('span', { dir: 'auto' }, l || '\u200b'), h('b', {}, r.rows[i].error ? '؟' : showValue(r.rows[i])))),
+    h('div', { class: 'sum' }, h('span', { dir: 'auto' }, t('total')), h('b', {}, showTotalOf(r))))
+}
+async function openVersions(n: Note) {
+  const list = await store.versionsOf(n.id)
+  const d = dialog([head(t('versions')), h('p', {}, t('versionsHint')), h('ul', { class: 'list' }, ...list.map(v => h('li', {}, h('button', { onclick: () => view(v) },
+    h('span', {}, stamp(v.at)), h('small', { dir: 'auto' }, `${versionTitle(v)} · ${t('total')}: `, h('bdi', { dir: 'ltr' }, showTotalOf(compute(v)))))))),
+  ])
+  const view = (v: store.Version) => {
+    const x = dialog([head(stamp(v.at)), versionLines(v), h('div', { class: 'btns' },
+      !n.locked && btn(t('restoreVersion'), () => {
+        x.close(); d.close()
+        void store.remember(n)
+        Object.assign(n, { text: v.text, excluded: [...v.excluded], updated: Date.now() })
+        store.saveNote(n)
+        showWarning()
+        openNote(n)
+        toast(t('versionBack'))
+      }, 'main'),
+      btn(t('asNewNote'), () => {
+        x.close(); d.close()
+        openNote({ ...createNote(v.text, n.name, n.folder), excluded: [...v.excluded] })
+        persist(); render()
+        toast(t('madeCopy'))
+      }))])
+  }
+}
+async function openTrash(after: () => void) {
+  const list = h('ul', { class: 'list folders' })
+  const fill = async () => {
+    const items = await store.trashed(), hidden = store.trashLocked()
+    if (!items.length && !hidden) { d.close(); return }
+    list.replaceChildren(
+      ...(hidden ? [h('li', {}, h('button', { onclick: async () => { if (await openPrivate()) void fill() } }, h('i', { html: icon('lock') }), h('span', {}, t('hiddenTrash')), h('small', {}, String(hidden))))] : []),
+      ...items.map(x => h('li', {}, h('button', { onclick: () => view(x) }, h('span', { dir: 'auto' }, versionTitle(x)), h('small', {}, t('goneOn', stamp(x.gone, false), stamp(x.gone + store.KEEP, false)))))))
+  }
+  const view = (x: store.Trashed) => {
+    const v = dialog([head(versionTitle(x)), versionLines(x), h('div', { class: 'btns' },
+      btn(t('restoreNote'), async () => {
+        const there = store.folders.some(f => f.id === x.folder)
+        if ((x.sealed || store.isPrivate(x.folder)) && !await openPrivate()) return
+        v.close()
+        // a private note whose folder is gone stays private
+        const n: Note = { id: x.id, name: x.name, text: x.text, excluded: x.excluded, updated: Date.now(), folder: there ? x.folder : x.sealed ? privateFolder().id : '' }
+        store.saveNote(n)
+        showWarning()
+        toast(t('noteBack', titleOf(n)))
+        await fill(); after()
+      }, 'main'),
+      btn(t('deleteForever'), () => ask(t('confirmDelete', versionTitle(x)), t('deleteForever'), async () => { v.close(); store.forget(x.id); await fill(); after() }), 'bad'))])
+  }
+  const d = dialog([head(t('trash')), h('p', {}, t('trashHint')), list, h('div', { class: 'btns' },
+    btn(t('emptyTrash'), async () => {
+      const ids = (await store.trashed()).map(x => x.id)
+      if (!ids.length) return
+      ask(t('confirmEmpty', ids.length), t('deleteForever'), async () => { for (const id of ids) store.forget(id); await fill(); after() })
+    }, 'bad'))])
+  await fill()
 }
 // ---------- templates ----------
 function openTemplates(insert = false, folder = openFolder()) {

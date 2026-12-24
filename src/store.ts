@@ -64,8 +64,11 @@ export let failed = false
 function read(key: string): unknown {
   try { return JSON.parse(localStorage.getItem(key) ?? 'null') } catch { return null }
 }
+const isFull = (e: unknown) => e instanceof DOMException && /quota/i.test(e.name)
 function write(key: string, value: unknown) {
-  try { localStorage.setItem(key, JSON.stringify(value)); failed = false } catch { failed = true }
+  for (;;) {
+    try { localStorage.setItem(key, JSON.stringify(value)); failed = false; return } catch (e) { if (!isFull(e) || !shed()) { failed = true; return } }
+  }
 }
 
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x)
@@ -144,7 +147,12 @@ export function load() {
       if (n) notes.set(n.id, n)
       if (s) sealed.set(s.id, s)
     }
+    for (const k of Object.keys(localStorage)) if (k.startsWith(PAST)) indexPast(k.slice(PAST.length))
   } catch { failed = true }
+  for (const [id, p] of [...pasts]) {
+    if (p.gone && Date.now() - p.gone > KEEP) forget(id)
+    else if (!p.gone && !notes.has(id) && !sealed.has(id)) setGone(id, Date.now())
+  }
   vault = cleanVault(read(VAULT))
 }
 
@@ -189,6 +197,7 @@ async function reveal() {
     try { const n = cleanNote(await unseal(with_, s.id, s.secret)); if (n && sealed.get(s.id) === s) notes.set(n.id, { ...n, id: s.id, folder: s.folder }) } catch { /* damaged, or of another key: kept as it is */ }
   }))
   for (const n of notes.values()) if (isPrivate(n.folder) && (!sealed.has(n.id) || unwritten.has(n.id))) sealNote(n)
+  matchPasts()
 }
 export async function createVault(code: string) {
   const made = await makeVault(code)
@@ -230,26 +239,168 @@ export async function newCode(code: string) {
 export async function setPrivate(id: string, on: boolean) {
   saveFolders(folders.map(f => f.id === id ? { id, name: f.name, ...(on ? { private: true } : {}) } : f))
   for (const n of [...notes.values()]) if (n.folder === id) saveNote(n)
+  matchPasts()
   await settled()
 }
 /** Another tab changed something. A private note is read again after the next unlocking. */
 export function reloadNote(key: string | null): string | null {
   if (key === VAULT) vault = cleanVault(read(VAULT))
   if (key === FOLDERS) folders = cleanFolders(read(FOLDERS))
+  if (key?.startsWith(PAST)) indexPast(key.slice(PAST.length))
   if (!key?.startsWith(NOTE)) return null
   const id = key.slice(NOTE.length), raw = read(key), n = cleanNote(raw), s = cleanSealed(raw)
   if (s) sealed.set(id, s); else sealed.delete(id)
   if (n) notes.set(id, n); else if (!s || !unlocked()) notes.delete(id)
   return id
 }
+// ---------- earlier versions and deleted notes ----------
+/** A note as it once was. Kept apart from the note, newest first, and encrypted if the note is private. */
+export interface Version { at: number; name: string; text: string; excluded: number[] }
+/** `gone`: when the note was deleted, 0 while it exists. `at`: the newest version. */
+interface Past { folder: string; at: number; gone: number; sealed: boolean; size: number }
+const PAST = 'satr:past:', MAX_ONE = 60_000, MAX_ALL = 1_500_000
+export const KEEP = 30 * 864e5
+const pasts = new Map<string, Past>()
+/** Counts removals, so that a slow encryption doesn't bring a removed one back */
+const drops = new Map<string, number>()
+let line: Promise<void> = Promise.resolve()
+
+const cleanVersions = (x: unknown): Version[] => (Array.isArray(x) ? x : []).flatMap(v => {
+  const n = isObj(v) && typeof v.at === 'number' ? cleanNote({ ...v, id: 'v', updated: v.at }) : null
+  return n ? [{ at: n.updated, name: n.name, text: n.text, excluded: n.excluded }] : []
+})
+/** The ten newest versions, then the last one of each day, forty at most. */
+export function thin(list: Version[]): Version[] {
+  const out: Version[] = []
+  let size = 0
+  for (const v of [...list].sort((a, b) => b.at - a.at)) {
+    if (out.length >= 10 && new Date(out.at(-1)!.at).toDateString() === new Date(v.at).toDateString()) continue
+    size += v.text.length
+    if (out.length >= 40 || (out.length && size > MAX_ONE)) break
+    out.push(v)
+  }
+  return out
+}
+function indexPast(id: string) {
+  const x = read(PAST + id)
+  if (!isObj(x)) { pasts.delete(id); return }
+  pasts.set(id, { folder: typeof x.folder === 'string' ? x.folder : '', at: Number(x.at) || 0, gone: Number(x.gone) || 0, sealed: typeof x.secret === 'string', size: JSON.stringify(x).length })
+}
+const folderNow = (id: string) => (notes.get(id) ?? sealed.get(id) ?? pasts.get(id))?.folder ?? ''
+/** Makes room by forgetting the oldest history, deleted notes last. False when there is none left. */
+function shed(except?: string): boolean {
+  const old = [...pasts].filter(([id, p]) => id !== except && p.size).sort(([, a], [, b]) => Number(!!a.gone) - Number(!!b.gone) || (a.gone || a.at) - (b.gone || b.at))[0]
+  if (old) forget(old[0])
+  return !!old
+}
+export function forget(id: string) {
+  drops.set(id, (drops.get(id) ?? 0) + 1)
+  pasts.delete(id)
+  try { localStorage.removeItem(PAST + id) } catch { /* no harm */ }
+}
+/** A history that can't be stored never counts as a failure: the notes come first. */
+function putPast(id: string, body: { versions: Version[] } | { secret: string }, at: number): boolean {
+  const p = pasts.get(id) ?? { folder: '', at, gone: 0, sealed: false, size: 0 }
+  const value = JSON.stringify({ id, folder: folderNow(id), at, gone: p.gone, ...body })
+  pasts.set(id, { ...p, folder: folderNow(id), at, sealed: 'secret' in body, size: value.length })
+  while ([...pasts.values()].reduce((s, x) => s + x.size, 0) > MAX_ALL && shed(id));
+  for (;;) {
+    try { localStorage.setItem(PAST + id, value); return true } catch (e) { if (!isFull(e) || !shed(id)) { indexPast(id); return false } }
+  }
+}
+/** Changes the versions of a note and stores them as its folder asks: readable, or encrypted. `before` runs just before writing. */
+function rewrite(id: string, change: (v: Version[]) => Version[] = v => v, before = () => { /* nothing */ }): Promise<void> {
+  const stored = () => { const x = read(PAST + id); return isObj(x) ? x : {} }
+  const secret = 'secret' in stored(), want = isPrivate(folderNow(id)), with_ = key, dropped = drops.get(id)
+  const p = pasts.get(id)
+  if (!secret && !want && !busy.has(id)) {
+    const next = thin(change(cleanVersions(stored().versions)))
+    before()
+    if (next.length && !putPast(id, { versions: next }, next[0].at)) putPast(id, { versions: next.slice(0, 1) }, next[0].at)
+    return Promise.resolve()
+  }
+  if (!with_) return Promise.resolve()
+  if (p) p.sealed = want
+  busy.set(id, (busy.get(id) ?? 0) + 1)
+  const work: Promise<void> = line.then(async () => {
+    const x = stored()
+    const next = thin(change(cleanVersions(typeof x.secret === 'string' ? await unseal(with_, 'past:' + id, x.secret).catch(() => []) : x.versions)))
+    const body = isPrivate(folderNow(id)) ? { secret: await seal(with_, 'past:' + id, next) } : { versions: next }
+    if (drops.get(id) !== dropped) return
+    before()
+    if (next.length) putPast(id, body, next[0].at)
+  }).catch(() => { /* the history stays as it was */ }).finally(() => {
+    working.delete(work)
+    const n = busy.get(id)! - 1
+    if (n) busy.set(id, n); else busy.delete(id)
+  })
+  line = work
+  working.add(work)
+  return work
+}
+const busy = new Map<string, number>()
+/** Keeps the note as it is now among its earlier versions. */
+export function remember(n: Note, before?: () => void): Promise<void> {
+  const v: Version = { at: n.updated, name: n.name, text: n.text, excluded: [...n.excluded] }
+  pasts.set(n.id, { at: 0, gone: 0, sealed: false, size: 0, ...pasts.get(n.id), folder: n.folder })
+  return rewrite(n.id, old => [v, ...old.filter(o => o.text !== v.text || String(o.excluded) !== String(v.excluded))], before)
+}
+function setGone(id: string, when: number, folder = folderNow(id)) {
+  const p = pasts.get(id), x = read(PAST + id)
+  if (!p) return
+  p.gone = when; p.folder = folder
+  if (isObj(x)) try { localStorage.setItem(PAST + id, JSON.stringify({ ...x, gone: when, folder })) } catch { /* told again at the next start */ }
+}
+/** Encrypts or decrypts histories that don't match the folder of their note. */
+function matchPasts() {
+  for (const [id, p] of pasts) {
+    const folder = folderNow(id), want = isPrivate(folder)
+    if (want !== p.sealed && (want || notes.has(id) || folders.some(f => f.id === folder))) void rewrite(id)
+  }
+}
+/** Deletes a note; for a month it can be brought back. */
+export async function trash(n: Note) {
+  if (n.text.trim()) await remember(n, () => removeNote(n.id))
+  removeNote(n.id)
+}
+export const hasPast = (id: string) => !!pasts.get(id)?.size
+/** Newest first; none while they are locked. */
+export async function versionsOf(id: string): Promise<Version[]> {
+  await settled()
+  const x = read(PAST + id)
+  if (!isObj(x)) return []
+  if (typeof x.secret !== 'string') return cleanVersions(x.versions)
+  try { return key ? cleanVersions(await unseal(key, 'past:' + id, x.secret)) : [] } catch { return [] }
+}
+export interface Trashed extends Version { id: string; gone: number; folder: string; sealed: boolean }
+/** Deleted notes, last deleted first, without private ones that need the code */
+export async function trashed(): Promise<Trashed[]> {
+  const list = await Promise.all([...pasts].filter(([, p]) => p.gone && p.size).map(async ([id, p]) => {
+    const v = (await versionsOf(id))[0]
+    return v ? [{ ...v, id, gone: p.gone, folder: p.folder, sealed: p.sealed }] : []
+  }))
+  return list.flat().sort((a, b) => b.gone - a.gone)
+}
+export const trashCount = () => [...pasts.values()].filter(p => p.gone && p.size).length
+export const trashLocked = () => key ? 0 : [...pasts.values()].filter(p => p.gone && p.sealed).length
+
 export function saveNote(n: Note) {
   notes.set(n.id, n)
+  const past = pasts.get(n.id)
+  if (past?.gone) setGone(n.id, 0)
+  if (past && past.sealed !== isPrivate(n.folder)) void rewrite(n.id)
   if (key && isPrivate(n.folder)) { sealNote(n); return }
   turn(n.id)
   write(NOTE + n.id, n)
   if (!failed) { sealed.delete(n.id); unwritten.delete(n.id) }
 }
-export function removeNote(id: string) { turn(id); notes.delete(id); sealed.delete(id); try { localStorage.removeItem(NOTE + id) } catch { failed = true } }
+/** Its earlier versions, if there are any, stay for a month. */
+export function removeNote(id: string) {
+  const folder = folderNow(id), there = notes.has(id) || sealed.has(id)
+  turn(id); notes.delete(id); sealed.delete(id)
+  if (there) setGone(id, Date.now(), folder)
+  try { localStorage.removeItem(NOTE + id) } catch { failed = true }
+}
 export const saveSettings = () => write(SETTINGS, settings)
 export const saveExtensions = () => write(EXT, extensions)
 export const saveKeypads = (list: Keypad[]) => { keypads = list; write(PADS, list) }
@@ -294,6 +445,7 @@ function importCalcNote(files: unknown[]): number {
   if (!fresh.length) return 0
   let folder = folders.find(f => f.name === 'CalcNote')
   if (!folder) { folder = { id: newId(), name: 'CalcNote' }; saveFolders([...folders, folder]) }
+  for (const f of fresh) { const mine = notes.get(f.id); if (mine) void remember(mine) }
   for (const f of fresh) saveNote({ ...f, folder: notes.get(f.id)?.folder || folder.id })
   return fresh.length
 }
@@ -329,9 +481,10 @@ export async function importAll(json: string, ask: (v: Vault) => Promise<CryptoK
     const mine = notes.get(note.id)
     // a readable copy never brings a private note out of its folder
     if (mine && isPrivate(mine.folder)) note.folder = mine.folder
-    if (!mine || mine.updated < note.updated) { saveNote(note); n++ }
+    if (!mine || mine.updated < note.updated) { if (mine) void remember(mine); saveNote(note); n++ }
   }
   if (key) for (const x of notes.values()) if (isPrivate(x.folder) && !sealed.has(x.id)) sealNote(x)
+  matchPasts()
   await settled()
   if (data.settings) { settings = cleanSettings(data.settings); saveSettings() }
   if (data.extensions) {
