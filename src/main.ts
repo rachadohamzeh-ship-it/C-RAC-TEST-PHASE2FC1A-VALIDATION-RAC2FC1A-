@@ -2,7 +2,7 @@ import './style.css'
 import { asFraction, checkFunction, compute as computeLines, format, formatBase, formatDate, formatTime, FUNCTION_NAMES, inHours, isReserved, isRoundedBy, moneyPlaces, normalize, today, toNum, withTax, type Format, type Num, type Result, type Row } from './engine'
 import * as ed from './edit'
 import { examples } from './examples'
-import { helpFor } from './help'
+import { helpFor, noteFor } from './help'
 import { plain } from './words'
 import { icon } from './icons'
 import { translator, type Key as TKey } from './i18n'
@@ -1215,7 +1215,8 @@ function resolve(code: Code): Act | null {
   if (code[0] === 'c') return COMMAND[v as Command]
   if (code[0] === 'o') return { label: ({ '*': '×', '/': '÷', '-': '−' } as Record<string, string>)[v] ?? v, run: () => apply(ed.operator(state(), v)) }
   if (code[0] === 't') {
-    const label = v.trim()
+    // the colon after a name, not the one of 14:30
+    const label = v === ': ' ? t('nameColon') : v.trim()
     if (v === '√' || (v.length > 1 && v.endsWith('('))) return { label: v.replace('(', ''), run: () => callFunction(v.replace('(', '')) }
     if (v === '$') return { label, run: lineRef }
     if (v === ')') return { label, run: () => apply(ed.close(state())) }
@@ -1508,13 +1509,19 @@ function pickCode(current: Code, done: (c: Code) => void) {
     const a = resolve(c)
     return h('button', { type: 'button', 'aria-pressed': String(c === current), onclick: () => pick(c) }, a?.icon ? h('span', { html: icon(a.icon) }) : null, a ? (a.icon ? t(a.aria!) : a.label!) : t('none'))
   }
+  // Signs that look alike or say little by themselves come with what they are for
+  const explained = (label: TKey, codes: string[]) => [h('h3', {}, t(label)), h('div', { class: 'pick notes' }, ...codes.map(c => {
+    const b = option(c), note = noteFor(c, store.settings.lang)
+    if (note) b.append(h('small', { dir: 'auto' }, note))
+    return b
+  }))]
   const group = (label: TKey, codes: Code[]) => codes.length ? [h('h3', {}, t(label)), h('div', { class: 'pick' }, ...codes.map(option))] : []
   const own = h('input', { id: 'own', dir: 'ltr', autocomplete: 'off', autocapitalize: 'off', 'aria-label': t('custom'), value: current?.startsWith('t:') ? current.slice(2) : '' })
   const d = dialog([
     head(t('use')), h('div', { class: 'pick' }, option(null)),
     ...group('actions', store.extensions.actions.map(x => 'x:' + x.id)), ...group('constants', store.extensions.constants.map(x => 'x:' + x.id)), ...group('ownFunctions', store.extensions.functions.map(x => 'x:' + x.id)),
-    ...group('numbers', TEXT_CHOICES.numbers), ...group('symbols', TEXT_CHOICES.symbols),
-    ...group('commands', COMMANDS.map(c => 'c:' + c)), ...group('functions', TEXT_CHOICES.functions),
+    ...group('commands', COMMANDS.map(c => 'c:' + c)), ...explained('symbols', TEXT_CHOICES.symbols),
+    ...group('numbers', TEXT_CHOICES.numbers), ...explained('functions', TEXT_CHOICES.functions),
     h('h3', {}, t('custom')), h('form', { class: 'own', onsubmit: (e: Event) => { e.preventDefault(); if (own.value.trim()) pick('t:' + own.value) } }, own, h('button', { class: 'btn main' }, t('use'))),
   ])
 }

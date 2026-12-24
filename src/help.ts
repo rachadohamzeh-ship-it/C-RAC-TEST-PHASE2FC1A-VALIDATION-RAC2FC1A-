@@ -38,3 +38,21 @@ const HELP: Record<string, Text> = {
   lkm_kml: ['تحويل لتر/100 كم إلى كم/لتر، وبالعكس. ‎lkm_kml(8) = 12.5', 'Turns L/100 km into km/L, and back. lkm_kml(8) = 12.5'],
 }
 export const helpFor = (name: string, lang: Lang): string | undefined => HELP[name]?.[lang === 'ar' ? 0 : 1]
+
+/** What each symbol of the key editor is for, by the text it types. */
+export const SYMBOL_NOTES: Record<string, Text> = {
+  '+': ['جمع', 'add'], '-': ['طرح', 'subtract'], '*': ['ضرب', 'multiply'], '/': ['قسمة', 'divide'],
+  '%': ['نسبة مئوية', 'percent'], '^': ['أس: 2^3 = 8', 'power: 2^3 = 8'], '^2': ['تربيع', 'squared'], '^3': ['تكعيب', 'cubed'], '!': ['مضروب: 4! = 24', 'factorial: 4! = 24'],
+  '(': ['فتح قوس', 'open bracket'], ')': ['إغلاق قوس', 'close bracket'], ', ': ['بين قيم الدالة', 'between values of a function'], ' = ': ['مساواة: x = 5', 'equals: x = 5'],
+  ' mod ': ['باقي القسمة', 'remainder'], $: ['نتيجة سطر آخر', 'result of another line'], Ans: ['نتيجة السطر السابق', 'result of the line before'],
+  '@ ': ['سطر لا يدخل في المجموع', 'line left out of the total'], ': ': ['بعد اسم: إيجار: 500', 'after a name: rent: 500'], ':': ['للساعات: 14:30', 'for times: 14:30'], ' ; ': ['تعليق بعد الحساب', 'comment after a sum'],
+  ' > ': ['أكبر من', 'greater than'], ' < ': ['أصغر من', 'less than'], '°': ['درجة زاوية', 'degrees'], e: ['العدد 2.718', 'the number 2.718'], x: ['المجهول في معادلة', 'unknown in an equation'], π: ['العدد 3.1416', 'the number 3.1416'],
+  '0x': ['بداية عدد ست عشري', 'starts a hexadecimal'], '0b': ['بداية عدد ثنائي', 'starts a binary'],
+  ' AND ': ['على البتات', 'on bits'], ' OR ': ['على البتات', 'on bits'], ' XOR ': ['على البتات', 'on bits'], 'NOT ': ['على البتات', 'on bits'], ' << ': ['إزاحة البتات يسارًا', 'shift bits left'], ' >> ': ['إزاحة البتات يمينًا', 'shift bits right'],
+}
+/** A short note for a choice in the key editor, given its code. */
+export function noteFor(code: string, lang: Lang): string {
+  const v = code.slice(2), own = SYMBOL_NOTES[v]?.[lang === 'ar' ? 0 : 1]
+  // of a function's help, the first sentence
+  return own ?? (helpFor(v.replace('(', ''), lang) ?? '').split(/\.\s/)[0].replace(/\.$/, '')
+}

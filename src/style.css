@@ -151,6 +151,7 @@ dialog.tries .in{display:block;height:auto}
 .edit{flex:1;min-height:260px;max-height:420px;direction:ltr;background:var(--line);border:1px solid var(--line)}
 .edit .key{touch-action:manipulation}.key.sel{outline:4px solid var(--ref);outline-offset:-4px}
 .pick{display:flex;flex-wrap:wrap;gap:6px;direction:ltr}.pick button{min-width:48px;min-height:44px;padding:0 10px;border:1px solid var(--line);border-radius:8px;font-weight:600;display:flex;align-items:center;justify-content:center;gap:6px}
+.pick.notes{display:grid;grid-template-columns:1fr 1fr}.pick.notes button{flex-direction:column;gap:0;padding:6px 8px;font-size:18px}.pick small{font-size:13px;font-weight:400;opacity:.8;line-height:1.35;text-align:center}
 .pick svg{width:18px;height:18px}.pick button[aria-pressed=true]{background:#ffd400;color:#111}
 .own{display:flex;gap:8px}.own input{flex:1;min-height:46px;padding:0 12px;border:1px solid var(--soft);border-radius:8px;background:var(--bg)}.own .btn{flex:none}
 
