@@ -190,9 +190,15 @@ function savedAt(): string {
 }
 let shownFailed = false
 store.onSealed(() => { if (store.failed !== shownFailed) { shownFailed = store.failed; showWarning(); render() } })
+/** Nothing in it: no text, no name of its own */
+const isHollow = (n: Note) => !n.name && !n.locked && !ed.stripMarks(n.text).trim()
+/** Pages that were written on and wiped again are not kept as notes. */
+const tidy = () => { for (const n of [...store.notes.values()]) if (isHollow(n)) store.removeNote(n.id) }
 function persist() {
   note.updated = Date.now()
-  store.saveNote(note)
+  // undoing the wipe, or typing again, brings the note back
+  if (isHollow(note)) store.removeNote(note.id)
+  else store.saveNote(note)
   showWarning()
 }
 function showWarning() {
@@ -581,7 +587,9 @@ async function openPrivate(): Promise<boolean> {
   return askCodes(t('enterCode'), [], [t('secret')], t('open'), async ([a]) => {
     const wait = store.waiting()
     if (wait) return t('codeWait', wait)
-    return await store.unlock(a) ? null : t('codeWrong')
+    if (!await store.unlock(a)) return t('codeWrong')
+    tidy()
+    return null
   })
 }
 /** The code of a backup from elsewhere */
@@ -1654,12 +1662,13 @@ window.addEventListener('storage', e => {
 layout()
 applySettings()
 const last = store.lastOpen()
+tidy()
 // Reloading for an update, or a page the phone had put to sleep, goes on where it was; only a real start is blank
 const HERE = 'satr:here'
 let going = false
 try { going = !!sessionStorage.getItem(HERE); sessionStorage.setItem(HERE, '1') } catch { /* not allowed */ }
 const blankStart = store.settings.start === 'blank', found = last ? store.notes.get(last) : undefined, kept = found && !store.isPrivate(found.folder) ? found : undefined
-openNote(!store.notes.size && !store.anySealed() ? createNote(ed.keepOrder(t('sample'), 0).text)
+openNote(!last && !store.notes.size && !store.anySealed() ? createNote(ed.keepOrder(t('sample'), 0).text)
   : blankStart && !(going && kept) ? createNote()
     : kept ?? (last && store.wasSealed(last) ? undefined : store.sorted()[0]) ?? createNote())
 // An installed app stays open in the background, so coming back after half an hour is a start as well
