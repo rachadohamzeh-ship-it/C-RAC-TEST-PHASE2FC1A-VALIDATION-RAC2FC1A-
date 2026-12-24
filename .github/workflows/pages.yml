@@ -32,6 +32,8 @@ jobs:
           path: dist
           # a name per attempt, so that a failed run can be run again
           name: github-pages-${{ github.run_attempt }}
+      # GitHub sometimes can't find the upload in the first seconds
+      - run: sleep 15
       - id: deploy
         uses: actions/deploy-pages@v4
         with:
